@@ -1454,27 +1454,36 @@ function loadAllFromFirebase(done, lightMode){
         const claimed=new Set();
         const dirtyRooms=new Set();
         let dupCount=0;
-        // 第一輪：保留 _forceInclude=true（管理員手動指派優先佔位）
+        // ★ 修正：手動指派（_forceInclude）的「特例」可以同時出現在多個考場（例如同一主修要考兩次），不可清掉。
+        //   只清理：①同一考場內重複的同一筆 ②非手動的重複（保留考場順序第一個）③已被手動指派到別處的非手動殘留
+        // 第一輪：手動指派的全部保留（同一考場內重複才去掉）
+        const forcedKeys=new Set();
         orderedRoomIds.forEach(roomId=>{
+          const seenInRoom=new Set();
           (original[roomId]||[]).forEach(e=>{
             if(!e._forceInclude)return;
             const key=e.studentId+'_'+e.type;
-            if(claimed.has(key)){dupCount++;dirtyRooms.add(roomId);return;}
+            if(seenInRoom.has(key)){dupCount++;dirtyRooms.add(roomId);return;}
+            seenInRoom.add(key);forcedKeys.add(key);
+            if(!cleaned[roomId])cleaned[roomId]=[];
+            cleaned[roomId].push(e);
+          });
+        });
+        // 第二輪：非手動的，依考場順序取「第一個匹配」；若該修別已有手動指派則不保留
+        orderedRoomIds.forEach(roomId=>{
+          (original[roomId]||[]).forEach(e=>{
+            if(e._forceInclude)return; // 已處理
+            const key=e.studentId+'_'+e.type;
+            if(forcedKeys.has(key)||claimed.has(key)){dupCount++;dirtyRooms.add(roomId);return;}
             claimed.add(key);
             if(!cleaned[roomId])cleaned[roomId]=[];
             cleaned[roomId].push(e);
           });
         });
-        // 第二輪：自動篩選分配的，依考場順序取「第一個匹配」
-        orderedRoomIds.forEach(roomId=>{
-          (original[roomId]||[]).forEach(e=>{
-            if(e._forceInclude)return; // 已處理
-            const key=e.studentId+'_'+e.type;
-            if(claimed.has(key)){dupCount++;dirtyRooms.add(roomId);return;}
-            claimed.add(key);
-            if(!cleaned[roomId])cleaned[roomId]=[];
-            cleaned[roomId].push(e);
-          });
+        // 各考場維持原本的出場順序（第一輪、第二輪分開放入會打亂順序）
+        Object.keys(cleaned).forEach(roomId=>{
+          const idx=new Map((original[roomId]||[]).map((e,i)=>[e,i]));
+          cleaned[roomId].sort((x,y)=>(idx.get(x)??0)-(idx.get(y)??0));
         });
         // 確保沒有遺漏的考場 key
         Object.keys(original).forEach(roomId=>{
@@ -2827,15 +2836,17 @@ function renderScoresPage(){
     const scoreArr=_safeJurors(jurorData).filter(s=>!s.absent);
     // ★ 修正：傳入 entry 資訊，讓 calcFinal 能正確處理 * 不計分欄位的權重重分配
     const _entryForCalc={studentId:u.id,type:t.type,catId:tCatId,instId:t.inst,class:u.class};
-    const result=scoreArr.length?calcFinal(scoreArr,roomId,_entryForCalc):{finalScore:null,fS:null,fA:null,fF:null,fieldAvgs:{}};
+    let result=scoreArr.length?calcFinal(scoreArr,roomId,_entryForCalc):{finalScore:null,fS:null,fA:null,fF:null,fieldAvgs:{}};
     // ★ 修正：套用違規扣分（與後台/成績單一致）。學生頁先前漏算，導致該扣分的沒扣、原因也沒顯示。
     const ded=DB.deductions[entryKey]||{amount:0,reason:''};
+    const _mr=_multiRoomExam(u.id,t.type,{catId:tCatId,instId:t.inst,class:u.class}); // ★ 同修別多考場：取平均
+    if(_mr)result={finalScore:_mr.avg,fS:null,fA:null,fF:null,fieldAvgs:_mr.fieldAvgs};
     const fsRaw=result.finalScore;
     const fs=fsRaw!==null?Math.max(0,fsRaw-(ded.amount||0)):null;
     const hasDed=(ded.amount||0)>0;
     // ★ 動態欄位：只顯示「該生實際有考」的評分項目（過濾掉管理員設定不計分、或全體評審打 * 的欄）
     const _allFields=getRoomFields(roomId);
-    const _shownFields=_allFields.filter(f=>{
+    let _shownFields=_allFields.filter(f=>{
       if(isFieldSkipped(f,_entryForCalc))return false;          // 管理員設定此生此欄不計分
       if(scoreArr.length&&scoreArr.every(s=>s[f.id]==='*'||s[f.id+'_skip']===true))return false; // 全體評審皆打 *
       return true;
@@ -2858,9 +2869,16 @@ function renderScoresPage(){
       return sorted;
     };
     const sortedJurorIds=_getSortedJurorIds(roomId,jurorData);
-    const juryComments=sortedJurorIds
+    let juryComments=sortedJurorIds
       .map((jid,ji)=>({idx:ji+1,comment:(jurorData[jid]?.comment||''),absent:jurorData[jid]?.absent}))
       .filter(j=>!j.absent&&j.comment);
+    if(_mr){ // 多考場：欄位取各考場聯集、評語合併並標示考場
+      const seen=new Set(),flds=[];
+      _mr.rooms.forEach(r=>getRoomFields(r.roomId).forEach(f=>{if(!seen.has(f.id)){seen.add(f.id);flds.push(f);}}));
+      _shownFields=flds.filter(f=>_mr.fieldAvgs[f.id]!==null&&_mr.fieldAvgs[f.id]!==undefined);
+      juryComments=_multiRoomJuryComments(_mr);
+    }
+    const _multiNoteHtml=_mr?`<div style="font-size:12px;color:var(--steel);background:var(--cream);border-radius:var(--r);padding:7px 10px;margin-bottom:12px">※ 此修別在多個考場考試，成績為各考場的平均。${escHtml(_multiRoomNoteText(_mr,ded))}</div>`:'';
 
     return `<div class="isb">
       <div class="isb-h">
@@ -2873,6 +2891,7 @@ function renderScoresPage(){
           : `<div style="font-family:'DM Mono',monospace;font-size:9px;color:rgba(181,137,42,.6);letter-spacing:1px">成績待發佈</div>`}
       </div>
       <div class="isb-b">
+        ${resultsPublished?_multiNoteHtml:''}
         ${resultsPublished&&hasDed?`<div style="color:var(--rust);font-size:13px;margin-bottom:12px;font-weight:500">⚠ 違規扣分 -${ded.amount}${ded.reason?`　原因：${escHtml(ded.reason)}`:''}</div>`:''}
         ${resultsPublished?`<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:12px;margin-bottom:14px">
           ${_shownFields.map(f=>{
@@ -2901,7 +2920,7 @@ function renderScoresPage(){
           ${juryComments.length
             ? juryComments.map(j=>`
                 <div style="margin-bottom:${j===juryComments[juryComments.length-1]?'0':'8px'}">
-                  <span style="font-family:'DM Mono',monospace;font-size:8px;color:var(--muted);margin-right:6px">評審 ${j.idx}</span>
+                  <span style="font-family:'DM Mono',monospace;font-size:8px;color:var(--muted);margin-right:6px">${j.room?escHtml(j.room)+' · ':''}評審 ${j.idx}</span>
                   <span style="font-size:13px;line-height:1.9;color:var(--ink);white-space:pre-wrap">${escHtml(j.comment)}</span>
                 </div>`).join('')
             : '<div style="font-size:12px;color:var(--muted)">（尚無評審評語）</div>'
@@ -3341,7 +3360,8 @@ function _tdqBlockHtml(sid,type,idp){
       <input type="checkbox" id="${chk}" ${pending?'checked':''} style="width:15px;height:15px;accent-color:var(--rust)" onchange="document.getElementById('${rs}').style.display=this.checked?'block':'none'">
       🚫 建議扣考此學生（需管理員審核）</label>
     <textarea id="${rs}" placeholder="請寫明建議扣考的原因（必填）" style="display:${pending?'block':'none'};width:100%;min-height:56px;margin-top:8px;padding:8px 10px;border:1px solid var(--border);border-radius:var(--r);font-family:Noto Serif TC,serif;font-size:13px;line-height:1.7;resize:vertical;outline:none">${pending?_tdqEsc(r.reason):''}</textarea>
-    <div style="font-size:11px;color:var(--muted);margin-top:6px;line-height:1.6">送出後由管理員審核；同意會直接列為扣考，不同意也會把管理員的說明顯示在這裡。${(r&&r.status==='rejected')?'（上次未獲同意，可重新建議）':''}</div>
+    <div style="margin-top:8px"><button type="button" class="btn btn-d btn-sm" onclick="teaDqSubmitOnly('${sid}','${type}','${idp}')">🚫 只送出扣考建議（不用填分數）</button></div>
+    <div style="font-size:11px;color:var(--muted);margin-top:6px;line-height:1.6">送出後由管理員審核；同意會直接列為扣考，不同意也會把管理員的說明顯示在這裡。${(r&&r.status==='rejected')?'（上次未獲同意，可重新建議）':''}<br>若同時要儲存分數與評語，請按下方「✓ 儲存」，建議會一併送出。</div>
   </div>`;
 }
 // 讀取表單（儲存前驗證）
@@ -3368,6 +3388,27 @@ function _tdqCommit(sid,type,dq){
     showToast('已撤回扣考建議','ok');
   }
 }
+
+// ★ 一鍵展開並聚焦「建議扣考」（名單內）
+function teaDqOpen(sid,type){
+  teaInlineToggle(sid,type,true);
+  const chk=document.querySelector(`#ttr-${sid}-${type} input[type=checkbox]`);if(chk)chk.checked=true;
+  const c=document.getElementById(`ti-dq-chk-${sid}-${type}`),r=document.getElementById(`ti-dq-reason-${sid}-${type}`);
+  if(c){c.checked=true;}
+  if(r){r.style.display='block';setTimeout(()=>{try{r.focus();r.scrollIntoView({behavior:'smooth',block:'center'});}catch(e){}},80);}
+}
+// ★ 只送出扣考建議（不必填分數／評語）
+function teaDqSubmitOnly(sid,type,idp){
+  const c=document.getElementById(`${idp}-dq-chk-${sid}-${type}`);
+  if(!c)return;
+  if(!c.checked){showToast('請先勾選「建議扣考」並填寫原因','err');return;}
+  const dq=_tdqRead(sid,type,idp);
+  if(dq.error){showToast(dq.error,'err');return;}
+  _tdqCommit(sid,type,dq);
+  if(idp==='tw')_tdqWizRender(sid,type);
+  renderTeaTable();
+}
+window.teaDqOpen=teaDqOpen;window.teaDqSubmitOnly=teaDqSubmitOnly;
 
 function renderTeaTable(){
   // ★ 管理員顯示切換按鈕
@@ -3417,6 +3458,7 @@ function renderTeaTable(){
             ${done?`<span style="font-family:DM Mono,monospace;font-size:15px;font-weight:700;${scoreColor}">${t.score}</span>`:`<span style="font-family:DM Mono,monospace;font-size:11px;color:var(--border)">未填</span>`}
           </label>
           ${done?`<button class="btn btn-s btn-xs" onclick="teaInlineEdit('${s.id}','${k}')">修改</button>`:''}
+          ${(()=>{const _r=_tdqRec(s.id,k);if(_r&&_r.kind==='disq'&&_r.status==='approved')return '';return `<button class="btn btn-xs" style="background:var(--white);color:var(--rust);border:1px solid var(--rust)" onclick="teaDqOpen('${s.id}','${k}')" title="建議管理員讓這位學生扣考（需寫原因，由管理員審核）">🚫 ${(_r&&_r.kind==='disq'&&_r.status==='pending')?'修改扣考建議':'建議扣考'}</button>`;})()}
           ${(_selfStudentsOf(ST.user?.id)[s.id]||[]).includes(k)?`<button class="btn btn-o btn-xs" onclick="teaSelfRemove('${s.id}','${k}')" title="只是移出名單，已填的評量不會刪除">移出名單</button>`:''}
         </div>
         ${_tdqStatusLine(s.id,k)}
@@ -5206,6 +5248,58 @@ function trimmedAvg(scores,field){
   return{avg:kept.reduce((s,v)=>s+v,0)/kept.length,kept,removed:sorted.filter(v=>!kept.includes(v)),rule,skipped:scores.length-n};
 }
 
+// ════════════════════════════════════════════════
+// ★ 同一學生同修別在多個考場（例如主修考兩次）：成績單採「各考場成績的平均」
+//   只計入「目前排程中確實有排這位學生，且已有評分」的考場；缺考的考場不計入平均（全部缺考才算缺考）
+//   回傳 null 代表不是多考場情形，沿用原本單一考場的算法
+// ════════════════════════════════════════════════
+function _scheduledRoomIdsFor(studentId,type){
+  return DB.rooms.filter(r=>_publishedRoomEntries(r.id).some(e=>e.studentId===studentId&&e.type===type)).map(r=>r.id);
+}
+function _multiRoomExam(studentId,type,ctx){
+  const ek=studentId+'_'+type;
+  const sched=_scheduledRoomIdsFor(studentId,type);
+  if(sched.length<2)return null;
+  const rooms=[];
+  sched.forEach(rId=>{
+    const jd=DB.juryScores?.[rId]?.[ek];if(!jd)return;
+    const arr=_safeJurors(jd);if(!arr.length)return;
+    const absent=arr.some(s=>s.absent);
+    let result={finalScore:null,fieldAvgs:{}};
+    if(!absent){try{result=calcFinal(arr.filter(s=>!s.absent),rId,{...(ctx||{}),studentId,type,roomId:rId})||result;}catch(e){}}
+    rooms.push({roomId:rId,roomName:(DB.rooms.find(r=>r.id===rId)||{}).name||rId,absent,result,
+      final:(result.finalScore===undefined?null:result.finalScore),jd});
+  });
+  if(rooms.length<2)return null;
+  const nums=rooms.filter(r=>!r.absent&&r.final!==null&&!isNaN(r.final));
+  const avg=nums.length?nums.reduce((a,r)=>a+r.final,0)/nums.length:null;
+  const fieldAvgs={};const ids=new Set();
+  nums.forEach(r=>Object.keys(r.result.fieldAvgs||{}).forEach(k=>ids.add(k)));
+  ids.forEach(k=>{
+    const v=nums.map(r=>r.result.fieldAvgs[k]).filter(x=>x!==null&&x!==undefined&&!isNaN(x));
+    fieldAvgs[k]=v.length?v.reduce((a,b)=>a+b,0)/v.length:null;
+  });
+  return {rooms,avg,fieldAvgs,allAbsent:rooms.every(r=>r.absent),count:nums.length};
+}
+// 各考場評審評語（加上考場名稱）
+function _multiRoomJuryComments(mr){
+  const out=[];
+  mr.rooms.forEach(r=>{
+    const allIds=new Set();
+    Object.values(DB.juryScores[r.roomId]||{}).forEach(ed=>Object.keys(ed||{}).forEach(k=>{if(!k.startsWith('_'))allIds.add(k);}));
+    const order=[...allIds].sort();
+    const local=Object.keys(r.jd).filter(k=>!k.startsWith('_'));
+    const sorted=order.filter(id=>local.includes(id));local.forEach(id=>{if(!sorted.includes(id))sorted.push(id);});
+    sorted.forEach((jid,ji)=>{const j=r.jd[jid];if(j&&!j.absent&&j.comment)out.push({idx:ji+1,name:j._jurorName||'',comment:j.comment,absent:false,room:r.roomName});});
+  });
+  return out;
+}
+function _multiRoomNoteText(mr,ded){
+  const parts=mr.rooms.map(r=>r.roomName+' '+(r.absent?'缺考':(r.final!==null?r.final.toFixed(2):'尚無')));
+  const avgTxt=mr.avg!==null?'平均 '+Math.max(0,mr.avg-((ded&&ded.amount)||0)).toFixed(2)+((ded&&ded.amount)?'（已扣違規分）':''):'無法計算';
+  return '共 '+mr.rooms.length+' 個考場：'+parts.join('、')+' → '+avgTxt;
+}
+
 function calcFinal(scoreArr,roomId,entry){
   const active=scoreArr.filter(s=>!s.absent);
   if(!active.length)return{finalScore:0,fS:0,fA:0,fF:0,fieldAvgs:{},detail:{}};
@@ -6386,23 +6480,71 @@ function schAddSearch(){
 }
 window.schAddSearch=schAddSearch;
 
+// ★ 把「強制加入」寫進指定考場的設定（不一定是目前畫面上的考場）
+function _addForcedToRoom(roomId,studentId,type){
+  const room=DB.rooms.find(r=>r.id===roomId);
+  let st;
+  if(SCH_STATE.roomId===roomId)st=SCH_STATE;
+  else{
+    if(!_SCH_ROOM_STATES[roomId])_SCH_ROOM_STATES[roomId]=_roomDefaultState(room||{id:roomId});
+    st=_SCH_ROOM_STATES[roomId];
+  }
+  const key=studentId+'_'+type;
+  if(st.removedEntries instanceof Set)st.removedEntries.delete(key);
+  else if(Array.isArray(st.removedEntries))st.removedEntries=st.removedEntries.filter(k=>k!==key);
+  if(!Array.isArray(st.extraEntries))st.extraEntries=[];
+  const i=st.extraEntries.findIndex(e=>e.studentId===studentId&&e.type===type);
+  const rec={studentId,type,roomId,_forceInclude:true};
+  if(i>-1)st.extraEntries[i]=rec;else st.extraEntries.push(rec);
+}
+let _schAddCtx=null;
 function schAddEntry(studentId,type){
   const roomSel=document.getElementById('sch-add-room-sel')?.value||SCH_STATE.roomId||'';
-  // ★ 修正：先清除 removedEntries，再更新或新增 extraEntries（確保 _forceInclude 正確）
-  SCH_STATE.removedEntries.delete(studentId+'_'+type);
-  const existing=SCH_STATE.extraEntries.findIndex(e=>e.studentId===studentId&&e.type===type);
-  if(existing>-1){
-    // ★ 更新已存在的 entry（覆蓋 roomId 和 _forceInclude）
-    SCH_STATE.extraEntries[existing]={studentId,type,roomId:roomSel,_forceInclude:true};
-  } else {
-    SCH_STATE.extraEntries.push({studentId,type,roomId:roomSel,_forceInclude:true});
-  }
-  schAddSearch();renderSchedule();
+  if(!roomSel){showToast('請先選擇要加入的考場','warn');return;}
+  const stu=DB.users.find(u=>u.id===studentId);
+  // 這位學生的這個修別，目前已經排在哪些「其他考場」？
+  let holders=[];
+  try{
+    const live=_computeLiveScheduleByRoom();
+    holders=Object.entries(live).filter(([rid,v])=>rid!==roomSel&&(v.entries||[]).some(e=>e.studentId===studentId&&e.type===type)).map(([rid])=>rid);
+  }catch(e){}
+  if(!holders.length){_schAddApply(studentId,type,roomSel,[],'only');return;}
+  // 已在其他考場 → 讓管理員決定：兩邊都要考，或改排到這個考場
+  _schAddCtx={studentId,type,roomSel,holders};
+  const rn=id=>escHtml((DB.rooms.find(r=>r.id===id)||{}).name||id);
+  let modal=document.getElementById('sch-add-choice-modal');
+  if(!modal){modal=document.createElement('div');modal.className='overlay';modal.id='sch-add-choice-modal';document.body.appendChild(modal);}
+  modal.innerHTML=`<div class="modal" style="max-width:460px">
+    <div class="modal-h"><span>此學生已在其他考場</span><button class="modal-x" onclick="closeOverlay('sch-add-choice-modal')">✕</button></div>
+    <div style="padding:4px 2px 10px;font-size:13px;line-height:1.9">
+      <strong>${escHtml(stu?stu.name:studentId)}</strong> 的<strong>${typeName(type)}</strong>目前已排在：<strong>${holders.map(rn).join('、')}</strong>。<br>
+      要加入「<strong>${rn(roomSel)}</strong>」，請選擇：
+    </div>
+    <div style="display:flex;flex-direction:column;gap:8px;padding-bottom:6px">
+      <button class="btn btn-p" onclick="schAddChoose('both')">兩個考場都要考（重複出現，例如要考兩次）</button>
+      <button class="btn btn-o" onclick="schAddChoose('move')">只排在「${rn(roomSel)}」（從原考場移出）</button>
+      <button class="btn btn-s" onclick="closeOverlay('sch-add-choice-modal')">取消</button>
+    </div>
+  </div>`;
+  openOverlay('sch-add-choice-modal');
+}
+function schAddChoose(mode){
+  const c=_schAddCtx;if(!c)return;
+  closeOverlay('sch-add-choice-modal');
+  _schAddApply(c.studentId,c.type,c.roomSel,c.holders,mode);
+  _schAddCtx=null;
+}
+function _schAddApply(studentId,type,roomSel,holders,mode){
+  _addForcedToRoom(roomSel,studentId,type);
+  // 「兩邊都要」：原考場也標成手動指派，才不會被自動分配拿掉（重新整理後也不會被清掉）
+  if(mode==='both')holders.forEach(rid=>_addForcedToRoom(rid,studentId,type));
+  _saveRoomState(SCH_STATE.roomId);
+  schAddSearch();renderSchedule();_schAutoPersist();
   const stu=DB.users.find(u=>u.id===studentId);
   const hasInst=stu&&stu[type];
-  showToast(`已強制加入：${stu?.name||studentId}（${type==='major'?'主修':type==='minor'?'副修':'選修'}）${hasInst?'':'⚠️ 無樂器資料，請確認'}`,'ok');
+  showToast(`已強制加入：${stu?.name||studentId}（${typeName(type)}）${mode==='both'?'，原考場也保留（重複）':''}${hasInst?'':'⚠️ 無樂器資料，請確認'}`,'ok');
 }
-window.schAddEntry=schAddEntry;
+window.schAddEntry=schAddEntry;window.schAddChoose=schAddChoose;
 
 function schRestoreEntry(entryKey){
   SCH_STATE.removedEntries.delete(entryKey);
@@ -6590,10 +6732,12 @@ function _computeLiveScheduleByRoom(){
   return byRoom;
 }
 // 學生 → 各修別所在考場（id 陣列）
+let _lastLiveBy=null;
 function _liveStudentRoomIds(){
   const map={};
   let by=null;try{by=_computeLiveScheduleByRoom();}catch(e){console.warn('[liveSchedule]',e);}
   if(!by)return null;
+  _lastLiveBy=by;
   Object.entries(by).forEach(([rid,v])=>(v.entries||[]).forEach(e=>{
     const m=map[e.studentId]=map[e.studentId]||{major:[],minor:[],elective:[]};
     if(m[e.type]&&!m[e.type].includes(rid))m[e.type].push(rid);
@@ -7138,6 +7282,68 @@ function saveStuRoomModal(stuId){
 }
 window.saveStuRoomModal=saveStuRoomModal;
 
+// ════════════════════════════════════════════════
+// ★ 排程結果 vs 已儲存／已發布名單：找出差異
+// ════════════════════════════════════════════════
+function _scheduleDiff(liveByRoom){
+  const snap=DB.savedScheduleSnapshot||{};
+  const hasSnapshot=Object.values(snap).some(a=>a&&a.length);
+  const liveSet={},savedSet={};
+  Object.entries(liveByRoom||{}).forEach(([rid,v])=>(v.entries||[]).forEach(e=>{const k=e.studentId+'_'+e.type;(liveSet[k]=liveSet[k]||[]).push(rid);}));
+  Object.entries(snap).forEach(([rid,arr])=>(arr||[]).forEach(e=>{const k=e.studentId+'_'+e.type;(savedSet[k]=savedSet[k]||[]).push(rid);}));
+  const items=[],byKey={};
+  new Set([...Object.keys(liveSet),...Object.keys(savedSet)]).forEach(k=>{
+    const a=(liveSet[k]||[]).slice().sort(),b=(savedSet[k]||[]).slice().sort();
+    if(JSON.stringify(a)===JSON.stringify(b))return;
+    const i=k.lastIndexOf('_');
+    const it={key:k,sid:k.slice(0,i),type:k.slice(i+1),live:a,saved:b,kind:!b.length?'added':(!a.length?'removed':'moved')};
+    items.push(it);byKey[k]=it;
+  });
+  // 名單相同、但出場順序不同的考場
+  const orderRooms=[];
+  DB.rooms.forEach(r=>{
+    const lk=((liveByRoom||{})[r.id]?.entries||[]).map(e=>e.studentId+'_'+e.type);
+    const sk=((snap[r.id])||[]).slice().sort((x,y)=>(x.order||0)-(y.order||0)).map(e=>e.studentId+'_'+e.type);
+    if(!lk.length||lk.length!==sk.length)return;
+    if(JSON.stringify(lk.slice().sort())!==JSON.stringify(sk.slice().sort()))return; // 名單不同的，已列在上面
+    if(JSON.stringify(lk)!==JSON.stringify(sk))orderRooms.push({roomId:r.id,live:lk,saved:sk});
+  });
+  return {items,byKey,orderRooms,hasSnapshot};
+}
+function openScheduleDiffModal(){
+  const by=_lastLiveBy||_computeLiveScheduleByRoom();
+  const d=_scheduleDiff(by);
+  const rn=id=>escHtml((DB.rooms.find(r=>r.id===id)||{}).name||id);
+  const rl=a=>a.length?a.map(rn).join('、'):'<span style="color:var(--border)">（無）</span>';
+  const nm=sid=>{const u=DB.users.find(x=>x.id===sid);return u?`<strong>${escHtml(u.name)}</strong> <span style="font-size:10px;color:var(--muted)">${escHtml(u.class||'')}·${escHtml(String(u.seat||''))}</span>`:escHtml(sid);};
+  const inst=(sid,t)=>{const u=DB.users.find(x=>x.id===sid);return typeName(t)+(u&&u[t]?'·'+escHtml(iname(u[t])):'');};
+  const kindTxt={added:'<span style="color:var(--steel)">排程新增</span>',removed:'<span style="color:var(--rust)">排程已移除</span>',moved:'<span style="color:var(--gold)">考場不同</span>'};
+  const items=d.items.slice().sort((a,b)=>{
+    const ua=DB.users.find(u=>u.id===a.sid)||{},ub=DB.users.find(u=>u.id===b.sid)||{};
+    return DB.classes.indexOf(ua.class)-DB.classes.indexOf(ub.class)||(ua.seat||0)-(ub.seat||0);
+  });
+  const nameOf=k=>{const i=k.lastIndexOf('_');const u=DB.users.find(x=>x.id===k.slice(0,i));return (u?u.name:k.slice(0,i))+'（'+typeName(k.slice(i+1))+'）';};
+  let modal=document.getElementById('sch-diff-modal');
+  if(!modal){modal=document.createElement('div');modal.className='overlay';modal.id='sch-diff-modal';document.body.appendChild(modal);}
+  modal.innerHTML=`<div class="modal" style="max-width:820px">
+    <div class="modal-h"><span>🔍 排程結果 vs 已儲存名單：差異明細</span><button class="modal-x" onclick="closeOverlay('sch-diff-modal')">✕</button></div>
+    <div style="padding:2px 2px 8px;max-height:68vh;overflow:auto">
+      ${!d.hasSnapshot?'<div style="padding:10px 12px;background:var(--cream);border-left:3px solid var(--gold);font-size:12px;margin-bottom:10px">尚未「儲存排程」過，所以排程結果全部都算「新增」。</div>':''}
+      <div style="font-size:12px;color:var(--muted);margin-bottom:8px">共 <strong>${items.length}</strong> 筆（學生×修別）的考場不同${d.orderRooms.length?`；另有 <strong>${d.orderRooms.length}</strong> 個考場名單相同、但出場順序不同`:''}。</div>
+      ${items.length?`<table style="width:100%;border-collapse:collapse;font-size:12px">
+        <thead><tr style="background:var(--cream);text-align:left"><th style="padding:6px 8px">學生</th><th style="padding:6px 8px">修別</th><th style="padding:6px 8px">已儲存／已發布</th><th style="padding:6px 8px">排程結果（目前）</th><th style="padding:6px 8px">差異</th></tr></thead>
+        <tbody>${items.map(it=>`<tr style="border-bottom:1px solid var(--border)"><td style="padding:6px 8px;white-space:nowrap">${nm(it.sid)}</td><td style="padding:6px 8px;white-space:nowrap">${inst(it.sid,it.type)}</td><td style="padding:6px 8px">${rl(it.saved)}</td><td style="padding:6px 8px">${rl(it.live)}</td><td style="padding:6px 8px;white-space:nowrap">${kindTxt[it.kind]}</td></tr>`).join('')}</tbody></table>`:'<div style="padding:10px;color:var(--muted);font-size:12px">所有學生的考場都相同。</div>'}
+      ${d.orderRooms.length?`<div style="margin-top:14px;font-weight:700;font-size:13px">出場順序不同的考場</div>
+        ${d.orderRooms.map(o=>`<div style="margin:6px 0;padding:8px 10px;background:var(--cream);border-radius:var(--r);font-size:12px;line-height:1.8"><strong>${rn(o.roomId)}</strong>（共 ${o.live.length} 筆）<br>已儲存前 3 位：${o.saved.slice(0,3).map(nameOf).map(escHtml).join('、')}<br>排程前 3 位：${o.live.slice(0,3).map(nameOf).map(escHtml).join('、')}</div>`).join('')}`:''}
+      <div style="margin-top:12px;font-size:11px;color:var(--muted);line-height:1.7">確認排程結果正確後，到「考試排程」按「儲存排程」，學生、老師、評審與監考才會看到新的結果。</div>
+    </div>
+    <div class="modal-ft"><button class="btn btn-s" onclick="closeOverlay('sch-diff-modal')">關閉</button>
+      <button class="btn btn-p" onclick="closeOverlay('sch-diff-modal');[...document.querySelectorAll('#nav *')].find(e=>e.textContent.trim()==='考試排程')?.click()">前往考試排程 →</button></div>
+  </div>`;
+  openOverlay('sch-diff-modal');
+}
+window.openScheduleDiffModal=openScheduleDiffModal;
+
 function renderAdminStudents(){
   const tbody=document.getElementById('admin-stu-tbody');if(!tbody)return;
   // ★ 同步更新班級下拉選單（確保切換有效）
@@ -7201,28 +7407,23 @@ function renderAdminStudents(){
       }
     });
   });
+  const _diffInfo=(_live&&_lastLiveBy)?_scheduleDiff(_lastLiveBy):null;
+  const _dm=(sid,t)=>{const it=_diffInfo&&_diffInfo.byKey[sid+'_'+t];if(!it)return '';const rn=a=>a.map(id=>(DB.rooms.find(r=>r.id===id)||{}).name||id).join('、')||'無';return ` <span style="color:var(--rust);cursor:help" title="已儲存／已發布：${escHtml(rn(it.saved))}">⚠</span>`;};
   { // ★ 提示：顯示的是排程即時結果；與已儲存名單不同時提醒要儲存
     const tbl=tbody.closest('table');let note=document.getElementById('stu-room-note');
     if(tbl&&!note){note=document.createElement('div');note.id='stu-room-note';note.style.cssText='margin:0 0 8px;padding:8px 12px;background:var(--cream);border-left:3px solid var(--gold);font-size:12px;line-height:1.8';tbl.parentNode.insertBefore(note,tbl);}
     if(note){
-      let diff=0;
-      if(_live){
-        const savedMap={};
-        Object.entries(snapData).forEach(([rid,arr])=>(arr||[]).forEach(e=>{savedMap[e.studentId+'_'+e.type+'_'+rid]=1;}));
-        const liveKeys={};
-        Object.entries(_live).forEach(([sid,m])=>['major','minor','elective'].forEach(t=>m[t].forEach(rid=>{liveKeys[sid+'_'+t+'_'+rid]=1;})));
-        Object.keys(liveKeys).forEach(k=>{if(!savedMap[k])diff++;});
-        Object.keys(savedMap).forEach(k=>{if(!liveKeys[k])diff++;});
-      }
-      note.innerHTML='ℹ 「考場」欄顯示的是<strong>「考試排程」目前的排程結果</strong>；若有誤，請到考試排程修正，或在該生按「✎ 調整考場」手動指定。'+(diff?`<br><span style="color:var(--rust)">⚠ 與已儲存／已發布的名單有 ${diff} 處不同，請到「考試排程」按「儲存排程」後，學生與老師才會看到新的結果。</span>`:'');
+      let diff=0,ordN=0;
+      if(_live&&_diffInfo){diff=_diffInfo.items.length;ordN=_diffInfo.orderRooms.length;}
+      note.innerHTML='ℹ 「考場」欄顯示的是<strong>「考試排程」目前的排程結果</strong>；若有誤，請到考試排程修正，或在該生按「✎ 調整考場」手動指定。'+((diff||ordN)?`<br><span style="color:var(--rust)">⚠ 與已儲存／已發布的名單有 ${diff} 筆（學生×修別）考場不同${ordN?`、${ordN} 個考場出場順序不同`:''}，請到「考試排程」按「儲存排程」後，學生與老師才會看到新的結果。</span> <button class="btn btn-o btn-xs" onclick="openScheduleDiffModal()">🔍 查看哪裡不同</button>`:'');
     }
   }
   tbody.innerHTML=stus.map(s=>{
     const rm=stuRoomMap[s.id]||{major:[],minor:[],elective:[]};
     const roomLines=[
-      s.major?`<div style="font-size:10px;font-family:DM Mono,monospace;line-height:1.7"><span style="color:var(--muted);letter-spacing:.5px">主</span> ${rm.major.length?rm.major.join('、'):'<span style="color:var(--border)">未分配</span>'}</div>`:'',
-      s.minor?`<div style="font-size:10px;font-family:DM Mono,monospace;line-height:1.7"><span style="color:var(--muted);letter-spacing:.5px">副</span> ${rm.minor.length?rm.minor.join('、'):'<span style="color:var(--border)">未分配</span>'}</div>`:'',
-      s.elective?`<div style="font-size:10px;font-family:DM Mono,monospace;line-height:1.7"><span style="color:var(--muted);letter-spacing:.5px">選</span> ${rm.elective.length?rm.elective.join('、'):'<span style="color:var(--border)">未分配</span>'}</div>`:'',
+      s.major?`<div style="font-size:10px;font-family:DM Mono,monospace;line-height:1.7"><span style="color:var(--muted);letter-spacing:.5px">主</span> ${rm.major.length?rm.major.join('、'):'<span style="color:var(--border)">未分配</span>'}${_dm(s.id,'major')}</div>`:'',
+      s.minor?`<div style="font-size:10px;font-family:DM Mono,monospace;line-height:1.7"><span style="color:var(--muted);letter-spacing:.5px">副</span> ${rm.minor.length?rm.minor.join('、'):'<span style="color:var(--border)">未分配</span>'}${_dm(s.id,'minor')}</div>`:'',
+      s.elective?`<div style="font-size:10px;font-family:DM Mono,monospace;line-height:1.7"><span style="color:var(--muted);letter-spacing:.5px">選</span> ${rm.elective.length?rm.elective.join('、'):'<span style="color:var(--border)">未分配</span>'}${_dm(s.id,'elective')}</div>`:'',
     ].filter(Boolean);
     const roomCell=`<div style="display:flex;flex-direction:column;gap:1px">${roomLines.join('')}</div><button class="btn btn-s btn-xs" style="margin-top:4px;font-size:8px" onclick="openStuRoomModal('${s.id}')">✎ 調整考場</button>`;
     return `<tr>
@@ -10277,6 +10478,7 @@ function _renderResultsByClass(el,entries,getEntryRemarks){
 // ── 單張成績卡（考場順序 & 班級彙整共用）──
 function _buildResultCard(e,ei,getEntryRemarks,showRoom){
   const useRoomId=e.roomId;
+  const _mrCard=_multiRoomExam(e.studentId,e.type,e); // ★ 同修別多考場：標示成績單採用的平均
   const entryKey=e.studentId+'_'+e.type;
   const jurorData=DB.juryScores[useRoomId]?.[entryKey]||{};
   const scoreArr=_safeJurors(jurorData);
@@ -10355,6 +10557,7 @@ function _buildResultCard(e,ei,getEntryRemarks,showRoom){
         ${result.finalScore!==null?`<div style="font-family:Cormorant Garamond,serif;font-size:28px;color:var(--gold)" class="${finalWithDed<60?'red-score':''}">${finalWithDed!==null?finalWithDed.toFixed(2):'—'}</div><div style="font-family:DM Mono,monospace;font-size:8px;color:var(--muted)">最終成績</div>`:'<div style="font-family:\'DM Mono\',monospace;font-size:11px;color:var(--muted)">尚無評分</div>'}
       </div>
     </div>
+    ${_mrCard?`<div style="margin:6px 0 2px;padding:6px 10px;background:var(--cream);border-left:3px solid var(--steel);font-size:11px;color:var(--steel);line-height:1.7">※ 此修別在多個考場考試（${escHtml(_multiRoomNoteText(_mrCard,DB.deductions[entryKey]))}），成績單與彙整下載採用平均。上方為本考場成績。</div>`:''}
     ${hasRemarks?`<div class="remark-display">
       <div style="font-family:\'DM Mono\',monospace;font-size:8px;letter-spacing:2px;margin-bottom:6px;color:var(--red)">⚠ 評審備註（疑似需扣分）</div>
       ${remarksList.map((r,ri)=>`<div style="margin-bottom:${ri<remarksList.length-1?'6px':'0'}">
@@ -10475,6 +10678,7 @@ function exportResultsCSV(allClasses){
       '術科成績':isAbsent?0:(result.finalScore?.toFixed(2)||''),
       '扣分':ded.amount||0,'扣分原因':ded.reason||'',
       '最終成績':isAbsent?0:(finalWithDed?.toFixed(2)||''),
+      '多考場平均':(()=>{const m=_multiRoomExam(e.studentId,e.type,e);if(!m||m.avg===null)return '';return Math.max(0,m.avg-(ded.amount||0)).toFixed(2);})(),
     };
   });
   const fname=(classF?classF+'_':'')+(roomId?(DB.rooms.find(r=>r.id===roomId)?.name||'')+'_':'')+'術科成績';
@@ -10839,17 +11043,27 @@ function _buildStudentReportData(u){
       console.warn('[成績單] '+u.class+' '+u.name+' / '+typeName(tp)+'('+iname(instId)+') 無成績與評語。ek='+ek+'，解析考場='+(roomId||'(無)')+'，含此筆的考場='+(_rooms.join(',')||'(無)'));
     }
     const teacherInfo=_resolveTeacherForType(u.id, instId, tp);
+    // ★ 同一修別在多個考場：成績單採各考場成績的平均
+    let _isAbsent=isAbsent,_fwd=finalWithDed,_jc=juryComments,_multiNote='';
+    const _mr=_multiRoomExam(u.id,tp,{catId,instId,class:u.class});
+    if(_mr){
+      _isAbsent=_mr.allAbsent;
+      _fwd=_mr.avg!==null?Math.max(0,_mr.avg-(ded.amount||0)):null;
+      _jc=_multiRoomJuryComments(_mr);
+      _multiNote=_multiRoomNoteText(_mr,ded);
+    }
     types.push({
       type:tp, typeName:typeName(tp), instName:iname(instId),
-      finalScore: isDQ?'扣考':(isAbsent?'缺考':(finalWithDed!==null?finalWithDed.toFixed(2):'—')),
-      finalIsNumber: !isDQ&&!isAbsent&&finalWithDed!==null,
+      multiNote:_multiNote,
+      finalScore: isDQ?'扣考':(_isAbsent?'缺考':(_fwd!==null?_fwd.toFixed(2):'—')),
+      finalIsNumber: !isDQ&&!_isAbsent&&_fwd!==null,
       teacherComment: tc.comment||'',
       teacherName: (teacherInfo.confidence==='unique'||teacherInfo.confidence==='override')?teacherInfo.names[0]:'',
       teacherConfidence: teacherInfo.confidence,
       teacherCandidates: teacherInfo.names,
       dedAmount: ded.amount||0, dedReason: ded.reason||'',
       isDQ, dqReason: isDQ?(DB.disqualified[ek]?.reason||DB.disqualified[ek]?.note||''):'',
-      juryComments,
+      juryComments:_jc,
     });
   });
   return {name:u.name, class:u.class||'', seat:u.seat||'', types};
@@ -10873,6 +11087,9 @@ function _reportCardHtml(stu, resultsPublished){
            <span style="font-family:'Cormorant Garamond',serif;font-size:26px;font-weight:600;color:${t.finalIsNumber&&parseFloat(t.finalScore)<60?'var(--red)':'var(--gold)'}">${escHtml(t.finalScore)}</span>
          </div>`
       : `<div style="font-family:'DM Mono',monospace;font-size:9px;color:var(--muted)">成績待發佈</div>`;
+    const multiLine = t.multiNote
+      ? `<div style="font-size:10px;color:var(--steel);margin-top:2px">※ ${escHtml(t.multiNote)}</div>`
+      : '';
     const dedLine = (t.dedAmount>0)
       ? `<div style="font-size:10px;color:var(--rust);margin-top:2px">⚠ 違規扣分 -${t.dedAmount}　原因：${escHtml(t.dedReason||'—')}</div>`
       : '';
@@ -10888,7 +11105,7 @@ function _reportCardHtml(stu, resultsPublished){
       <div style="background:#f0f4ff;border-left:3px solid var(--blue);border-radius:0 3px 3px 0;padding:6px 10px;margin-top:5px">
         <div style="font-family:'DM Mono',monospace;font-size:8px;letter-spacing:1px;color:var(--blue);margin-bottom:2px">現場評審評語</div>
         ${t.juryComments.length
-          ? t.juryComments.map(j=>`<div style="font-size:12px;line-height:1.55;color:var(--ink);margin-bottom:2px;white-space:pre-wrap"><span style="font-family:'DM Mono',monospace;font-size:8px;color:var(--muted);margin-right:5px">評審${j.idx}</span>${escHtml(j.comment)}</div>`).join('')
+          ? t.juryComments.map(j=>`<div style="font-size:12px;line-height:1.55;color:var(--ink);margin-bottom:2px;white-space:pre-wrap"><span style="font-family:'DM Mono',monospace;font-size:8px;color:var(--muted);margin-right:5px">${j.room?escHtml(j.room)+'·':''}評審${j.idx}</span>${escHtml(j.comment)}</div>`).join('')
           : '<div style="font-size:11px;color:var(--muted)">（無評審評語）</div>'}
       </div>`;
     return `
@@ -10901,7 +11118,7 @@ function _reportCardHtml(stu, resultsPublished){
           </div>
           ${scoreLine}
         </div>
-        ${dqLine}${dedLine}
+        ${dqLine}${dedLine}${multiLine}
         ${teaBlock}
         ${juryBlock}
       </div>`;
@@ -11065,6 +11282,15 @@ function _buildSummaryRows(classFilter){
   const examScoreMap={};
   allSched.forEach(e=>{
     const entryKey=e.studentId+'_'+e.type;
+    if(examScoreMap[entryKey]&&examScoreMap[entryKey]._multi)return; // 多考場已算過（取平均）
+    { // ★ 同一學生同修別在多個考場 → 各考場成績取平均
+      const _mr=_multiRoomExam(e.studentId,e.type,e);
+      if(_mr){
+        const _ded=DB.deductions[entryKey]||{amount:0,reason:''};
+        examScoreMap[entryKey]={final:_mr.allAbsent?0:(_mr.avg!==null?Math.max(0,_mr.avg-(_ded.amount||0)):null),isAbsent:_mr.allAbsent,isDQ:!!DB.disqualified?.[entryKey],_multi:true};
+        return;
+      }
+    }
     const jurorData=DB.juryScores[e.roomId]?.[entryKey]||{};
     const scoreArr=_safeJurors(jurorData);
     if(!scoreArr.length){examScoreMap[entryKey]={final:null,isAbsent:false};return;}
@@ -14085,7 +14311,7 @@ Object.keys(_fnMap).forEach(function(name){ window[name] = _fnMap[name]; });
 
 // ★ 版本標記：畫面右下角顯示小字，方便確認瀏覽器載入的是不是最新的 app.js（若還是舊版會顯示不同或沒有）
 (function(){
-  const V='2026-11-25-g';window.APP_VERSION=V;
+  const V='2026-11-27-k';window.APP_VERSION=V;
   try{
     const el=document.createElement('div');
     el.id='app-version-tag';el.textContent='程式版本 '+V;
