@@ -7367,7 +7367,7 @@ function openScheduleHealthModal(){
   let modal=document.getElementById('sch-health-modal');
   if(!modal){modal=document.createElement('div');modal.className='overlay';modal.id='sch-health-modal';document.body.appendChild(modal);}
   modal.innerHTML=`<div class="modal" style="max-width:1020px">
-    <div class="modal-h"><span>🩺 排程健檢</span><button class="modal-x" onclick="closeOverlay('sch-health-modal')">✕</button></div>
+    <div class="modal-h"><span>🩺 排程健檢 <span style="font-size:10px;font-weight:400;color:var(--muted)">（程式版本 ${escHtml(window.APP_VERSION||"?")}）</span></span><button class="modal-x" onclick="closeOverlay('sch-health-modal')">✕</button></div>
     <div style="padding:2px 2px 8px;max-height:72vh;overflow:auto">
       <div style="font-size:12px;line-height:1.9;padding:9px 12px;background:var(--cream);border-left:3px solid var(--gold);margin-bottom:10px">
         <strong>怎麼看：</strong>以各考場在「考場管理」設定的<strong>考試樂器</strong>為準，名單裡學生的樂器若不在該考場的考試樂器內就算「不符」。<br>
@@ -14452,7 +14452,7 @@ Object.keys(_fnMap).forEach(function(name){ window[name] = _fnMap[name]; });
 
 // ★ 版本標記：畫面右下角顯示小字，方便確認瀏覽器載入的是不是最新的 app.js（若還是舊版會顯示不同或沒有）
 (function(){
-  const V='2026-12-03-m';window.APP_VERSION=V;
+  const V='2026-12-03-n';window.APP_VERSION=V;
   try{
     const el=document.createElement('div');
     el.id='app-version-tag';el.textContent='程式版本 '+V;
