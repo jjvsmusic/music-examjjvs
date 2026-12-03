@@ -7310,6 +7310,142 @@ function _scheduleDiff(liveByRoom){
   });
   return {items,byKey,orderRooms,hasSnapshot};
 }
+// ════════════════════════════════════════════════
+// ★ 排程健檢：找出「排程」與「已儲存名單」哪一邊不合理，並提供修復
+//   判斷依據：各考場在「考場管理」設定的「考試樂器」。名單裡的學生樂器若不在該考場的考試樂器內，就標示為「不符」。
+// ════════════════════════════════════════════════
+function _schRoomState(roomId){
+  if(SCH_STATE.roomId===roomId)return SCH_STATE;
+  return _SCH_ROOM_STATES[roomId]||null;
+}
+function _roomHealth(room,liveEntries){
+  const spec=_roomExamSpec(room);
+  const st=_schRoomState(room.id);
+  const snapArr=(DB.savedScheduleSnapshot||{})[room.id]||[];
+  const instOf=e=>e.instId;
+  const mism=arr=>spec.empty?0:arr.filter(e=>!spec.insts.has(instOf(e))).length;
+  let filterDiff={extraCats:[],missingCats:[],extraInsts:[],missingInsts:[]};
+  let hasState=!!st&&Array.isArray(st.catOrder)&&st.catOrder.length>0;
+  if(hasState&&!spec.empty){
+    const ca=new Set(st.catOrder.filter(c=>c.active).map(c=>c.id));
+    const ia=new Set((st.instOrder||[]).filter(i=>i.active).map(i=>i.id));
+    filterDiff.extraCats=[...ca].filter(c=>!spec.cats.has(c));
+    filterDiff.missingCats=[...spec.cats].filter(c=>!ca.has(c));
+    // 細項只看「已勾大項」底下的差異
+    const known=new Set((st.instOrder||[]).map(i=>i.id));
+    filterDiff.extraInsts=[...ia].filter(i=>!spec.insts.has(i));
+    filterDiff.missingInsts=[...spec.insts].filter(i=>known.has(i)&&!ia.has(i));
+  }
+  const rmv=st&&st.removedEntries;
+  return {
+    room,spec,hasState,filterDiff,
+    liveN:liveEntries.length,savedN:snapArr.length,
+    liveMismatch:mism(liveEntries),savedMismatch:mism(snapArr),
+    forcedN:st?(st.extraEntries||[]).length:0,
+    forcedMismatch:st&&!spec.empty?(st.extraEntries||[]).filter(x=>{const u=DB.users.find(z=>z.id===x.studentId);return !u||!spec.insts.has(u[x.type]);}).length:0,
+    removedN:rmv instanceof Set?rmv.size:(Array.isArray(rmv)?rmv.length:0),
+  };
+}
+function openScheduleHealthModal(){
+  let by;try{by=_computeLiveScheduleByRoom();}catch(e){by={};}
+  _lastLiveBy=by;
+  const rows=DB.rooms.map(r=>_roomHealth(r,(by[r.id]&&by[r.id].entries)||[]));
+  const cn=id=>escHtml((DB.instruments.categories.find(c=>c.id===id)||{}).name||id);
+  const inm=id=>escHtml((DB.instruments.items.find(i=>i.id===id)||{}).name||id);
+  const totLiveBad=rows.reduce((a,r)=>a+r.liveMismatch,0),totSavedBad=rows.reduce((a,r)=>a+r.savedMismatch,0);
+  const d=_scheduleDiff(by);
+  const filterTxt=r=>{
+    if(r.spec.empty)return '<span style="color:var(--muted)">未設定考試樂器</span>';
+    if(!r.hasState)return '<span style="color:var(--sage)">✓ 尚無自訂篩選（依考試樂器）</span>';
+    const f=r.filterDiff;const parts=[];
+    if(f.extraCats.length)parts.push('多勾大項：'+f.extraCats.map(cn).join('、'));
+    if(f.missingCats.length)parts.push('少勾大項：'+f.missingCats.map(cn).join('、'));
+    if(f.extraInsts.length)parts.push('多勾細項：'+f.extraInsts.slice(0,6).map(inm).join('、')+(f.extraInsts.length>6?'…':''));
+    if(f.missingInsts.length)parts.push('少勾細項：'+f.missingInsts.slice(0,6).map(inm).join('、')+(f.missingInsts.length>6?'…':''));
+    return parts.length?`<span style="color:var(--rust)">✗ ${parts.join('；')}</span>`:'<span style="color:var(--sage)">✓ 與考試樂器一致</span>';
+  };
+  const bad=n=>n?`<strong style="color:var(--rust)">${n}</strong>`:'0';
+  let modal=document.getElementById('sch-health-modal');
+  if(!modal){modal=document.createElement('div');modal.className='overlay';modal.id='sch-health-modal';document.body.appendChild(modal);}
+  modal.innerHTML=`<div class="modal" style="max-width:1020px">
+    <div class="modal-h"><span>🩺 排程健檢</span><button class="modal-x" onclick="closeOverlay('sch-health-modal')">✕</button></div>
+    <div style="padding:2px 2px 8px;max-height:72vh;overflow:auto">
+      <div style="font-size:12px;line-height:1.9;padding:9px 12px;background:var(--cream);border-left:3px solid var(--gold);margin-bottom:10px">
+        <strong>怎麼看：</strong>以各考場在「考場管理」設定的<strong>考試樂器</strong>為準，名單裡學生的樂器若不在該考場的考試樂器內就算「不符」。<br>
+        目前：<strong>排程</strong>共 <strong>${rows.reduce((a,r)=>a+r.liveN,0)}</strong> 筆、不符 ${bad(totLiveBad)} 筆；<strong>已儲存名單</strong>共 <strong>${rows.reduce((a,r)=>a+r.savedN,0)}</strong> 筆、不符 ${bad(totSavedBad)} 筆；兩邊有 <strong>${d.items.length}</strong> 筆考場不同${d.orderRooms.length?`、${d.orderRooms.length} 個考場順序不同`:''}。<br>
+        ${totSavedBad>totLiveBad?'👉 <strong>已儲存名單</strong>的「不符」比較多：多半是舊版演算法存下的結果，確認排程正確後按「儲存排程」即可蓋掉。':''}
+        ${totLiveBad>totSavedBad?'👉 <strong>排程</strong>的「不符」比較多：多半是排程裡殘留舊的篩選勾選或手動加入，請用下方「重設篩選」「清除手動」修正。':''}
+        ${(totLiveBad===0&&totSavedBad===0)?'👉 兩邊都沒有不符考試樂器的學生；差異可能來自班級篩選、手動調整或排序，請到「查看哪裡不同」看明細。':''}
+      </div>
+      <table style="width:100%;border-collapse:collapse;font-size:12px">
+        <thead><tr style="background:var(--cream);text-align:left">
+          <th style="padding:6px 8px">考場</th><th style="padding:6px 8px">考試樂器</th>
+          <th style="padding:6px 8px;text-align:center">排程<br>人數／不符</th><th style="padding:6px 8px;text-align:center">已儲存<br>人數／不符</th>
+          <th style="padding:6px 8px">排程篩選 vs 考試樂器</th><th style="padding:6px 8px;text-align:center">手動加入<br>（不符）／移除</th><th style="padding:6px 8px">修復</th></tr></thead>
+        <tbody>${rows.map(r=>`<tr style="border-bottom:1px solid var(--border);vertical-align:top">
+          <td style="padding:6px 8px;white-space:nowrap"><strong>${escHtml(r.room.name||r.room.id)}</strong></td>
+          <td style="padding:6px 8px;max-width:200px;font-size:11px">${_roomExamLabel(r.room)}</td>
+          <td style="padding:6px 8px;text-align:center">${r.liveN}／${bad(r.liveMismatch)}</td>
+          <td style="padding:6px 8px;text-align:center">${r.savedN}／${bad(r.savedMismatch)}</td>
+          <td style="padding:6px 8px;font-size:11px;max-width:240px">${filterTxt(r)}</td>
+          <td style="padding:6px 8px;text-align:center">${r.forcedN}（${bad(r.forcedMismatch)}）／${r.removedN}</td>
+          <td style="padding:6px 8px;white-space:nowrap">
+            ${(!r.spec.empty&&r.hasState)?`<button class="btn btn-o btn-xs" onclick="schHealthResetFilter('${r.room.id}')" title="大項／細項勾選改成與考試樂器一致">重設篩選</button> `:''}
+            ${(r.forcedN||r.removedN)?`<button class="btn btn-o btn-xs" onclick="schHealthClearManual('${r.room.id}')" title="清除此考場的手動加入／手動移除">清除手動</button>`:''}
+          </td></tr>`).join('')}</tbody></table>
+    </div>
+    <div class="modal-ft" style="flex-wrap:wrap;gap:8px">
+      <button class="btn btn-s" onclick="closeOverlay('sch-health-modal')">關閉</button>
+      <button class="btn btn-o" onclick="openScheduleDiffModal()">🔍 查看哪裡不同</button>
+      <button class="btn btn-o" onclick="schHealthResetAllFilters()">① 全部考場：篩選改成與考試樂器一致</button>
+      <button class="btn btn-d" onclick="schHealthClearAllManual()">② 清除全部考場的手動加入／移除</button>
+      <button class="btn btn-g" onclick="closeOverlay('sch-health-modal');schSaveSchedule()">③ 儲存排程（發布到評審／監考）</button>
+    </div>
+  </div>`;
+  openOverlay('sch-health-modal');
+}
+function _schHealthAfter(msg){
+  _saveRoomState(SCH_STATE.roomId);
+  _schAutoPersist();
+  try{renderSchCatUI();renderSchInstUI();}catch(e){}
+  try{renderSchedule();}catch(e){}
+  try{renderAdminStudents();}catch(e){}
+  openScheduleHealthModal();
+  if(msg)showToast(msg,'ok');
+}
+function schHealthResetFilter(roomId){
+  const room=DB.rooms.find(r=>r.id===roomId);if(!room)return;
+  _syncRoomStateToExam(room);
+  _schHealthAfter('已把「'+(room.name||roomId)+'」的篩選改成與考試樂器一致');
+}
+function schHealthResetAllFilters(){
+  if(!confirm('把「所有已設定考試樂器的考場」的大項／細項篩選，改成與考試樂器一致？\n（班級、修別、排序、手動加入／移除不會動）'))return;
+  let n=0;
+  DB.rooms.forEach(r=>{if(!_roomExamSpec(r).empty){_syncRoomStateToExam(r);n++;}});
+  _schHealthAfter('已重設 '+n+' 個考場的篩選');
+}
+function _clearManualOf(roomId){
+  const st=_schRoomState(roomId);if(!st)return 0;
+  const n=(st.extraEntries||[]).length;
+  st.extraEntries=[];
+  st.removedEntries=(st.removedEntries instanceof Set)?new Set():[];
+  return n;
+}
+function schHealthClearManual(roomId){
+  const room=DB.rooms.find(r=>r.id===roomId);
+  if(!confirm('清除「'+(room?room.name:roomId)+'」所有手動加入與手動移除？\n（手動指派的特例學生會回到依篩選條件自動分配）'))return;
+  _clearManualOf(roomId);
+  _schHealthAfter('已清除手動設定');
+}
+function schHealthClearAllManual(){
+  if(!confirm('清除「全部考場」的手動加入與手動移除？\n手動指派的特例（例如要考兩次的學生）也會被清掉，之後需要再手動加入。確定嗎？'))return;
+  let n=0;DB.rooms.forEach(r=>{n+=_clearManualOf(r.id);});
+  _schHealthAfter('已清除 '+n+' 筆手動加入');
+}
+window.openScheduleHealthModal=openScheduleHealthModal;
+window.schHealthResetFilter=schHealthResetFilter;window.schHealthResetAllFilters=schHealthResetAllFilters;
+window.schHealthClearManual=schHealthClearManual;window.schHealthClearAllManual=schHealthClearAllManual;
+
 function openScheduleDiffModal(){
   const by=_lastLiveBy||_computeLiveScheduleByRoom();
   const d=_scheduleDiff(by);
@@ -7338,6 +7474,7 @@ function openScheduleDiffModal(){
       <div style="margin-top:12px;font-size:11px;color:var(--muted);line-height:1.7">確認排程結果正確後，到「考試排程」按「儲存排程」，學生、老師、評審與監考才會看到新的結果。</div>
     </div>
     <div class="modal-ft"><button class="btn btn-s" onclick="closeOverlay('sch-diff-modal')">關閉</button>
+      <button class="btn btn-o" onclick="closeOverlay('sch-diff-modal');openScheduleHealthModal()">🩺 排程健檢／修復</button>
       <button class="btn btn-p" onclick="closeOverlay('sch-diff-modal');[...document.querySelectorAll('#nav *')].find(e=>e.textContent.trim()==='考試排程')?.click()">前往考試排程 →</button></div>
   </div>`;
   openOverlay('sch-diff-modal');
@@ -7415,7 +7552,12 @@ function renderAdminStudents(){
     if(note){
       let diff=0,ordN=0;
       if(_live&&_diffInfo){diff=_diffInfo.items.length;ordN=_diffInfo.orderRooms.length;}
-      note.innerHTML='ℹ 「考場」欄顯示的是<strong>「考試排程」目前的排程結果</strong>；若有誤，請到考試排程修正，或在該生按「✎ 調整考場」手動指定。'+((diff||ordN)?`<br><span style="color:var(--rust)">⚠ 與已儲存／已發布的名單有 ${diff} 筆（學生×修別）考場不同${ordN?`、${ordN} 個考場出場順序不同`:''}，請到「考試排程」按「儲存排程」後，學生與老師才會看到新的結果。</span> <button class="btn btn-o btn-xs" onclick="openScheduleDiffModal()">🔍 查看哪裡不同</button>`:'');
+      note.innerHTML='ℹ 「考場」欄顯示的是<strong>「考試排程」目前的排程結果</strong>；若有誤，請到考試排程修正，或在該生按「✎ 調整考場」手動指定。'+((diff||ordN)?`<br><span style="color:var(--rust)">⚠ 與已儲存／已發布的名單有 ${diff} 筆（學生×修別）考場不同${ordN?`、${ordN} 個考場出場順序不同`:''}，請到「考試排程」按「儲存排程」後，學生與老師才會看到新的結果。</span> <button class="btn btn-o btn-xs" onclick="openScheduleDiffModal()">🔍 查看哪裡不同</button> <button class="btn btn-o btn-xs" onclick="openScheduleHealthModal()">🩺 排程健檢</button>`:'');
+      if(_lastLiveBy){ // ★ 排程本身有不合理（學生樂器不在考場考試樂器內）時，主動提醒
+        let _bad=0;
+        DB.rooms.forEach(r=>{const sp=_roomExamSpec(r);if(sp.empty)return;((_lastLiveBy[r.id]||{}).entries||[]).forEach(e=>{if(!sp.insts.has(e.instId))_bad++;});});
+        if(_bad)note.insertAdjacentHTML('beforeend',`<br><span style="color:var(--rust)">⚠ 排程中有 ${_bad} 筆學生的樂器不在該考場的「考試樂器」內（常是舊版殘留的篩選或手動加入），建議按「🩺 排程健檢」檢查修復。</span> <button class="btn btn-o btn-xs" onclick="openScheduleHealthModal()">🩺 排程健檢</button>`);
+      }
     }
   }
   tbody.innerHTML=stus.map(s=>{
@@ -14311,7 +14453,7 @@ Object.keys(_fnMap).forEach(function(name){ window[name] = _fnMap[name]; });
 
 // ★ 版本標記：畫面右下角顯示小字，方便確認瀏覽器載入的是不是最新的 app.js（若還是舊版會顯示不同或沒有）
 (function(){
-  const V='2026-11-27-k';window.APP_VERSION=V;
+  const V='2026-11-27-l';window.APP_VERSION=V;
   try{
     const el=document.createElement('div');
     el.id='app-version-tag';el.textContent='程式版本 '+V;
