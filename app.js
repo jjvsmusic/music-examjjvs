@@ -1492,8 +1492,8 @@ function loadAllFromFirebase(done, lightMode){
         DB.savedScheduleSnapshot=cleaned;
         if(dupCount>0){
           console.log('[snapshot] 自動清理',dupCount,'筆重複學生分配（同一修別出現在多考場）');
-          // ★ 改：任何角色都可以觸發寫回（資料修復）
-          if(window._FB){
+          // ★ 修正：只有管理員可以把修復後的結果寫回（其他角色的畫面可能是過期資料，不可寫入）
+          if(window._FB&&ST.role==='admin'){
             dirtyRooms.forEach(roomId=>{
               fbSet('scheduleSnapshots',roomId,{entries:DB.savedScheduleSnapshot[roomId]||[],_savedAt:new Date().toISOString()});
             });
@@ -2661,10 +2661,10 @@ function submitRep(){
         dirtyRooms.add(roomId);
       });
     });
-    dirtyRooms.forEach(roomId=>{
-      fbSet('scheduleSnapshots',roomId,{entries:snap[roomId],_savedAt:new Date().toISOString()});
-    });
-    if(dirtyRooms.size>0)console.log('[Bug1] 已同步曲目至快照考場：',Array.from(dirtyRooms).join(','));
+    // ★ 修正：不再由學生端把整份考場快照寫回資料庫。
+    //   學生的畫面可能是「開著很久的舊資料」，寫回去會用過期名單蓋掉後台剛存好的名單，造成現場評分／監考名單過一陣子又不一致。
+    //   評審、監考畫面本來就會直接讀學生最新填報的曲目，所以不需要寫回快照。
+    if(dirtyRooms.size>0)console.log('[Bug1] 已在本機更新曲目（不寫回快照）：',Array.from(dirtyRooms).join(','));
   })(u.id,{
     major:   {ac:u.major_ac, at:u.major_at, fc:u.major_fc, ft:u.major_ft, extra:u.major_extra||[]},
     minor:   {ac:u.minor_ac, at:u.minor_at, fc:u.minor_fc, ft:u.minor_ft, extra:u.minor_extra||[]},
@@ -5671,11 +5671,9 @@ function renderSchCatUI(){
     tag.addEventListener('click',()=>{
       c.active=!c.active;
       // ★ 勾選大項時，該大項底下的細項預設全選（否則細項是灰的，名單依然空白）
-      if(c.active){
-        SCH_STATE.instOrder.forEach(i=>{
-          if(DB.instruments.items.find(x=>x.id===i.id)?.cat===c.id)i.active=true;
-        });
-      }
+      SCH_STATE.instOrder.forEach(i=>{ // 勾選：細項預設全選；取消：細項一併取消（避免殘留）
+        if(DB.instruments.items.find(x=>x.id===i.id)?.cat===c.id)i.active=!!c.active;
+      });
       tag.style.background=c.active?'var(--gold)':'var(--white)';tag.style.color=c.active?'var(--ink)':'';
       renderSchInstUI();
       _schLive();
@@ -7333,8 +7331,9 @@ function _roomHealth(room,liveEntries){
     filterDiff.missingCats=[...spec.cats].filter(c=>!ca.has(c));
     // 細項只看「已勾大項」底下的差異
     const known=new Set((st.instOrder||[]).map(i=>i.id));
-    filterDiff.extraInsts=[...ia].filter(i=>!spec.insts.has(i));
-    filterDiff.missingInsts=[...spec.insts].filter(i=>known.has(i)&&!ia.has(i));
+    const catOf=id=>(DB.instruments.items.find(x=>x.id===id)||{}).cat;
+    filterDiff.extraInsts=[...ia].filter(i=>ca.has(catOf(i))&&!spec.insts.has(i));       // 只看「已勾大項」底下多勾的
+    filterDiff.missingInsts=[...spec.insts].filter(i=>known.has(i)&&ca.has(catOf(i))&&!ia.has(i));
   }
   const rmv=st&&st.removedEntries;
   return {
@@ -14453,7 +14452,7 @@ Object.keys(_fnMap).forEach(function(name){ window[name] = _fnMap[name]; });
 
 // ★ 版本標記：畫面右下角顯示小字，方便確認瀏覽器載入的是不是最新的 app.js（若還是舊版會顯示不同或沒有）
 (function(){
-  const V='2026-11-27-l';window.APP_VERSION=V;
+  const V='2026-12-03-m';window.APP_VERSION=V;
   try{
     const el=document.createElement('div');
     el.id='app-version-tag';el.textContent='程式版本 '+V;
