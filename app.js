@@ -4430,6 +4430,131 @@ window.saveJRemarkText=saveJRemarkText;
 // ════════════════════════════════════════════════
 // INVIGILATOR MODULE
 // ════════════════════════════════════════════════
+// ════════════════════════════════════════════════
+// ★ 監考：評分上傳確認（只看「已上傳／未上傳」，看不到任何分數）
+//   評審若用離線電腦評分，考完連上網路才會把成績上傳；監考人員可在這裡直接從伺服器確認每位評審、每位考生都已上傳。
+// ════════════════════════════════════════════════
+const _invigUpload={}; // roomId → 最近一次檢查結果（只存布林與名稱，不存分數）
+function _invigUploadCardEl(){
+  let card=document.getElementById('invig-upload-card');
+  if(!card){
+    const anchor=document.getElementById('invig-room-tabs');if(!anchor)return null;
+    card=document.createElement('div');card.id='invig-upload-card';
+    card.style.cssText='margin:10px 0 14px;padding:12px 14px;background:var(--white);border:1px solid var(--border);border-left:3px solid var(--steel);border-radius:var(--r)';
+    anchor.insertAdjacentElement('afterend',card);
+  }
+  return card;
+}
+function renderInvigUploadCard(){
+  if(ST.role!=='invigilator'&&ST.role!=='admin')return;
+  const card=_invigUploadCardEl();if(!card)return;
+  const roomId=ST.invigRoom?.id;if(!roomId){card.innerHTML='';return;}
+  const r=_invigUpload[roomId];
+  const head=`<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <strong style="font-size:14px">📡 評分上傳確認</strong>
+      <span style="font-size:11px;color:var(--muted)">只顯示「已上傳／未上傳」，不會顯示任何分數</span>
+      <button class="btn btn-p btn-sm" style="margin-left:auto" onclick="invigCheckUploads()" id="invig-upload-btn">${r?'🔄 重新檢查':'🔍 檢查上傳狀態'}</button>
+    </div>`;
+  if(!r){
+    card.innerHTML=head+`<div style="font-size:12px;color:var(--muted);line-height:1.8;margin-top:8px">評審若用離線電腦評分，要等考完連上網路才會上傳成績。<br>請在考完、評審連上網路並按「送出」後，按「檢查上傳狀態」，確認每位評審、每位考生的成績都已上傳，以免成績流失。</div>`;
+    return;
+  }
+  if(r.error){card.innerHTML=head+`<div style="margin-top:8px;padding:8px 10px;background:#fdecea;border-left:3px solid var(--rust);font-size:12px;line-height:1.8">⚠ ${escHtml(r.error)}</div>`;return;}
+  const bad=r.jurors.filter(j=>j.missing.length>0);
+  const allOk=!bad.length&&r.jurors.length>0&&r.total>0;
+  const banner=allOk
+    ?`<div style="margin-top:8px;padding:9px 12px;background:#eef6ee;border-left:3px solid var(--sage);font-size:13px;line-height:1.8">✅ <strong>已送出成績的 ${r.jurors.length} 位評審，成績皆完整上傳</strong>（每位 ${r.total} 位考生都有成績）</div>`
+    :`<div style="margin-top:8px;padding:9px 12px;background:#fff3e0;border-left:3px solid var(--gold);font-size:13px;line-height:1.8">⚠ ${r.jurors.length?`<strong>有 ${bad.length} 位評審的成績尚未完整上傳</strong>，請提醒他們連上網路並按「送出」，再按「重新檢查」。`:'<strong>目前沒有讀到任何評審的成績</strong>，請等評審連上網路送出後再按「重新檢查」。'}</div>`;
+  const fmtT=ms=>{if(!ms)return '—';const d=new Date(ms);const p=n=>String(n).padStart(2,'0');return (d.getMonth()+1)+'/'+d.getDate()+' '+p(d.getHours())+':'+p(d.getMinutes());};
+  const sentNames=r.jurors.map(j=>`<strong>${escHtml(j.name)}</strong>${j.missing.length?`<span style="color:var(--rust)">（${j.uploaded}/${r.total}）</span>`:''}`);
+  const nameSummary=`<div style="margin-top:8px;font-size:13px;line-height:2">
+      <div>✅ <strong>已送出成績的評審，共 ${r.jurors.length} 位：</strong>${sentNames.join('、')||'<span style="color:var(--muted)">目前沒有</span>'}</div>
+    </div>`;
+  const rows=r.jurors.map(j=>{
+    const ok=j.missing.length===0;
+    const miss=j.missing.length
+      ?`<details style="margin-top:3px"><summary style="cursor:pointer;color:var(--rust);font-size:12px">缺 ${j.missing.length} 位考生（點開查看）</summary><div style="font-size:12px;line-height:1.8;margin-top:3px">${j.missing.map(m=>escHtml(m)).join('、')}</div></details>`:'';
+    return `<tr style="border-bottom:1px solid var(--border);vertical-align:top">
+      <td style="padding:7px 8px;white-space:nowrap"><strong>${escHtml(j.name)}</strong></td>
+      <td style="padding:7px 8px;text-align:center;white-space:nowrap">${j.uploaded} / ${r.total}</td>
+      <td style="padding:7px 8px;text-align:center;white-space:nowrap;font-size:12px;color:var(--muted)" title="依評審電腦上的時間">${fmtT(j.last)}</td>
+      <td style="padding:7px 8px;text-align:center;white-space:nowrap">${ok?'<span style="color:var(--sage);font-weight:700">✓ 已完成</span>':'<span style="color:var(--rust);font-weight:700">✗ 未完成</span>'}</td>
+      <td style="padding:7px 8px">${miss}</td></tr>`;
+  }).join('');
+  card.innerHTML=head+banner+nameSummary+`
+    <div style="overflow-x:auto;margin-top:8px"><table style="width:100%;border-collapse:collapse;font-size:13px">
+      <thead><tr style="background:var(--cream);text-align:left"><th style="padding:6px 8px">評審</th><th style="padding:6px 8px;text-align:center">已上傳</th><th style="padding:6px 8px;text-align:center">最後評分時間</th><th style="padding:6px 8px;text-align:center">狀態</th><th style="padding:6px 8px">未上傳的考生</th></tr></thead>
+      <tbody>${rows||'<tr><td colspan="5" style="padding:10px;color:var(--muted)">沒有資料</td></tr>'}</tbody></table></div>
+    <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap">
+      <span style="font-size:11px;color:var(--muted)">檢查時間：${escHtml(r.at)}（資料直接讀自伺服器）</span>
+      ${allOk?'':`<button class="btn btn-o btn-xs" onclick="invigCopyUploadSummary()">📋 複製未上傳摘要</button>`}
+    </div>`;
+}
+async function invigCheckUploads(){
+  const room=ST.invigRoom;const roomId=room?.id;if(!roomId)return;
+  const btn=document.getElementById('invig-upload-btn');
+  const setErr=msg=>{_invigUpload[roomId]={error:msg};renderInvigUploadCard();};
+  if(!window._FB){setErr('目前無法連線到伺服器');return;}
+  if(navigator.onLine===false){setErr('目前沒有網路連線，請連上網路後再檢查');return;}
+  if(btn){btn.disabled=true;btn.textContent='檢查中…';}
+  try{
+    const fields=getRoomFields(roomId).map(f=>f.id);
+    const entries=_invigEntries(roomId).filter(e=>!(DB.disqualified&&DB.disqualified[e.studentId+'_'+e.type]));
+    const label=e=>{const u=DB.users.find(x=>x.id===e.studentId)||{};return (e.order?String(e.order).padStart(2,'0')+' ':'')+(e.name||u.name||e.studentId)+'（'+typeName(e.type)+'）';};
+    const need=entries.map(e=>({key:e.studentId+'_'+e.type,label:label(e)}));
+    // 直接從伺服器讀；只保留「有沒有成績」，立刻丟掉原始資料，不存分數
+    const docs=await window._FB._list('juryScores/'+roomId+'/entries');
+    const hasScore=v=>v!==''&&v!=='*'&&v!=null&&!isNaN(parseFloat(v));
+    // 評審姓名：使用評審以登錄代碼進入時所輸入的姓名（存在成績紀錄的 _jurorName）；不使用後台報名名單
+    const nameFor=(k,rec)=>{
+      if(rec&&rec._jurorName&&String(rec._jurorName).trim())return String(rec._jurorName).trim();
+      if(k.startsWith('JN_')){const n=k.split('_').slice(2).join('_');if(n)return n;} // 代號本身就是「JN_考場_輸入的姓名」
+      return '（未留姓名）';
+    };
+    const byName={}; // 姓名 → {entries:{entryKey:true}, last:時間}（同一位評審若有多個代號，合併計算）
+    (docs||[]).forEach(d=>{
+      Object.keys(d).forEach(k=>{
+        if(k==='id'||k.startsWith('_'))return;
+        const v=d[k];if(!v||typeof v!=='object')return;
+        const nm=nameFor(k,v);
+        const g=byName[nm]=byName[nm]||{entries:{},last:0,keys:new Set()};
+        g.keys.add(k);
+        if(v._localUpdatedAt&&v._localUpdatedAt>g.last)g.last=v._localUpdatedAt;
+        if(v.absent===true||fields.some(f=>hasScore(v[f])))g.entries[d.id]=true;
+      });
+    });
+    // 只列出「伺服器上實際有成績」的評審（不對照後台報名名單）
+    const jurors=[];
+    Object.keys(byName).forEach(nm=>{
+      const g=byName[nm];
+      const missing=need.filter(n=>!g.entries[n.key]).map(n=>n.label);
+      jurors.push({name:nm,uploaded:need.length-missing.length,missing,last:g.last});
+    });
+    jurors.sort((a,b)=>(b.missing.length>0)-(a.missing.length>0)||a.name.localeCompare(b.name,'zh-Hant'));
+    const at=new Date().toLocaleString('zh-TW',{hour12:false});
+    if(!docs||!docs.length){
+      _invigUpload[roomId]={at,total:need.length,jurors,
+        note:'沒有讀到任何成績'};
+      if(!jurors.length){setErr('目前沒有讀到此考場任何評審的成績。可能評審還沒上傳，也可能網路不穩，請確認有網路後再按一次「重新檢查」。');return;}
+    }
+    _invigUpload[roomId]={at,total:need.length,jurors};
+    renderInvigUploadCard();
+  }catch(e){
+    console.warn('[invig upload check]',e&&e.message);
+    setErr('檢查失敗，請確認網路後重試');
+  }
+}
+function invigCopyUploadSummary(){
+  const roomId=ST.invigRoom?.id;const r=_invigUpload[roomId];if(!r||r.error)return;
+  const bad=r.jurors.filter(j=>j.missing.length);
+  const sent=r.jurors.map(j=>j.name).join('、')||'無';
+  const text=`【${ST.invigRoom.name}】評分上傳檢查（${r.at}）\n已送出成績的評審（${r.jurors.length} 位）：${sent}\n`+bad.map(j=>`・${j.name}：已上傳 ${j.uploaded}/${r.total}，未上傳：${j.missing.join('、')||'全部'}`).join('\n');
+  const done=()=>showToast('已複製未上傳摘要','ok');
+  if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(text).then(done).catch(()=>{prompt('請複製：',text);});
+  else prompt('請複製：',text);
+}
+window.renderInvigUploadCard=renderInvigUploadCard;window.invigCheckUploads=invigCheckUploads;window.invigCopyUploadSummary=invigCopyUploadSummary;
+
 function renderInvigPage(){
   if(ST.role!=='invigilator'&&ST.role!=='admin')return;
   renderInvigRoomTabs();
@@ -4437,6 +4562,7 @@ function renderInvigPage(){
   // 確保管理員也有 invigRoom（使用第一個考場）
   if(!ST.invigRoom&&DB.rooms.length)ST.invigRoom=DB.rooms[0];
   renderInvigTable();
+  renderInvigUploadCard();
 }
 window.renderInvigPage=renderInvigPage;
 
@@ -4453,6 +4579,7 @@ function invigSelectRoom(roomId,btn){
   document.querySelectorAll('.invig-room-btn').forEach(b=>b.classList.remove('on'));
   if(btn)btn.classList.add('on');
   renderInvigTable();
+  renderInvigUploadCard();
 }
 window.invigSelectRoom=invigSelectRoom;
 
@@ -14452,7 +14579,7 @@ Object.keys(_fnMap).forEach(function(name){ window[name] = _fnMap[name]; });
 
 // ★ 版本標記：畫面右下角顯示小字，方便確認瀏覽器載入的是不是最新的 app.js（若還是舊版會顯示不同或沒有）
 (function(){
-  const V='2026-12-03-n';window.APP_VERSION=V;
+  const V='2026-12-07-q';window.APP_VERSION=V;
   try{
     const el=document.createElement('div');
     el.id='app-version-tag';el.textContent='程式版本 '+V;
