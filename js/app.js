@@ -1421,6 +1421,31 @@ function loadAllFromFirebase(done, lightMode){
         const{id,_updatedAt,_savedAt,entries,...rest}=d;
         DB.savedScheduleSnapshot[id]=entries||rest.data||[];
       });
+      // ★ 防護：後台每次儲存都會同時存一份「完整備份」（scheduleState/snapshot）。
+      //   舊版畫面（學生等）的自動清理／寫回，只會改各考場的名單文件，不會動備份；
+      //   所以載入時用備份核對：某個考場的名單成員與備份不同，就以備份為準（管理員另外把名單文件寫回修復）。
+      try{
+        if(snapDoc&&snapDoc.data){
+          const master=JSON.parse(snapDoc.data);
+          const healed=[];
+          Object.keys(master).forEach(rid=>{
+            const m=master[rid];
+            if(!Array.isArray(m))return;                                  // 例如 _ver
+            if(!DB.rooms.some(r=>r.id===rid))return;                      // 已刪除的考場不還原
+            if(!Object.prototype.hasOwnProperty.call(DB.savedScheduleSnapshot,rid))return; // 名單文件不存在（例如已重置）不還原
+            if(_snapKeySig(DB.savedScheduleSnapshot[rid])!==_snapKeySig(m)){
+              DB.savedScheduleSnapshot[rid]=m;healed.push(rid);
+            }
+          });
+          if(healed.length){
+            console.warn('[snapshot] 偵測到考場名單與備份不一致，已改用備份：',healed.join(','));
+            window._snapshotHealedRooms=healed;
+            if(window._FB&&ST.role==='admin'){
+              healed.forEach(rid=>fbSet('scheduleSnapshots',rid,{entries:DB.savedScheduleSnapshot[rid],_savedAt:new Date().toISOString()}));
+            }
+          }
+        }
+      }catch(e){console.warn('[snapshot] 備份核對失敗',e&&e.message);}
       // ★ 學生/教師：把載入結果寫入快取（下次同版本時跳過 Firebase 讀取）
       if(lightMode&&(ST.role==='student'||ST.role==='teacher')){
         try{
@@ -6856,6 +6881,8 @@ function _computeLiveScheduleByRoom(){
   });
   return byRoom;
 }
+// 名單成員簽章（依順序的 學生_修別），用來比對兩份名單是否相同
+function _snapKeySig(arr){return (arr||[]).map(e=>e.studentId+'_'+e.type).join('|');}
 // 學生 → 各修別所在考場（id 陣列）
 let _lastLiveBy=null;
 function _liveStudentRoomIds(){
@@ -14579,7 +14606,7 @@ Object.keys(_fnMap).forEach(function(name){ window[name] = _fnMap[name]; });
 
 // ★ 版本標記：畫面右下角顯示小字，方便確認瀏覽器載入的是不是最新的 app.js（若還是舊版會顯示不同或沒有）
 (function(){
-  const V='2026-12-07-q';window.APP_VERSION=V;
+  const V='2026-12-08-r';window.APP_VERSION=V;
   try{
     const el=document.createElement('div');
     el.id='app-version-tag';el.textContent='程式版本 '+V;
