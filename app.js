@@ -4264,7 +4264,7 @@ function renderJuryTable(){
       </div>
       <div style="font-family:\'DM Mono\',monospace;font-size:10px;color:var(--steel);font-weight:600;margin-top:3px;line-height:1.4">${e.class} · 座${e.seat}</div>
       <div style="font-family:\'DM Mono\',monospace;font-size:10px;color:var(--ink);margin-top:1px;word-break:break-word;white-space:normal;line-height:1.4">${e.instName} <span style="color:var(--muted)">·</span> ${typeName(e.type)}</div>
-      ${isBlack?`<div class="black-sign-badge" style="margin-top:3px">黑簽全曲</div>`:''}
+      ${isBlack?`<div class="black-sign-badge" style="margin-top:3px${ST.role==='admin'?';cursor:pointer':''}" ${ST.role==='admin'?`onclick="clearOneBlackSign('${roomId}','${entryKey}')" title="這是舊版留下的標記（目前版本的監考端不會再寫入）。點一下可移除"`:''}>黑簽全曲${ST.role==='admin'?' ✕':''}</div>`:''}
       ${dq?`<div style="font-size:9px;font-weight:700;color:var(--red);word-break:break-word;white-space:normal;margin-top:2px" title="⛔ ${dq.reason}">⛔ ${dq.reason}</div>`:''}
     </td>`;
 
@@ -9905,9 +9905,41 @@ window.saveRepConfirmMsg=saveRepConfirmMsg;
 // ════════════════════════════════════════════════
 // ADMIN - DANGER: CLEAR DATA
 // ════════════════════════════════════════════════
+// ════════════════════════════════════════════════
+// ★ 舊版「黑簽全曲」標記（DB.blackSign）清除
+//   目前版本的監考端，黑籤只是「正在上台那位考生」的即時狀態（liveExam），不會再寫入 blackSign；
+//   評審頁顯示的「黑簽全曲」是舊版留下的資料，新學期重置時也一直沒被清掉。
+// ════════════════════════════════════════════════
+function _clearBlackSignAll(){
+  const ids=Object.keys(DB.blackSign||{});
+  ids.forEach(rid=>{fbDelete('blackSign',rid);});
+  DB.blackSign={};
+  return ids.length;
+}
+function clearOneBlackSign(roomId,entryKey){
+  if(!requireRole('admin'))return;
+  const m=DB.blackSign&&DB.blackSign[roomId];if(!m||!m[entryKey])return;
+  if(!confirm('移除這位考生的「黑簽全曲」標記？\n（這是舊版留下的標記；目前版本的監考端黑籤只是上台時的即時狀態，不會再寫入這個標記）'))return;
+  delete m[entryKey];
+  const remain={};Object.keys(m).forEach(k=>{if(!k.startsWith('_')&&m[k])remain[k]=m[k];});
+  // 先刪整份再寫回剩下的（欄位合併寫入無法單獨刪除一個欄位）
+  if(window._FB){
+    (window._fbAuthReady||Promise.resolve()).then(async()=>{
+      try{
+        await window._FB._delete('blackSign/'+roomId);
+        if(Object.keys(remain).length)await window._FB._set('blackSign/'+roomId,{...remain,_updatedAt:new Date().toISOString()});
+      }catch(e){console.warn('[clearOneBlackSign]',e&&e.message);}
+    });
+  }
+  if(!Object.keys(remain).length)delete DB.blackSign[roomId];
+  try{renderJuryTable();}catch(e){}
+  showToast('已移除黑簽標記','ok');
+}
+window.clearOneBlackSign=clearOneBlackSign;
+
 async function clearData(type){
   if(!requireRole('admin'))return;
-  const labels={rep:'學生曲目填報',teacher:'教師平時成績',jury:'考試成績與評語',jurySignup:'教師期末考評分報名',schedule:'考場排程安排',all:'全部考試資料'};
+  const labels={rep:'學生曲目填報',teacher:'教師平時成績',jury:'考試成績與評語',jurySignup:'教師期末考評分報名',schedule:'考場排程安排',blackSign:'舊版黑簽標記',all:'全部考試資料'};
   if(!confirm(`確定要清除「${labels[type]}」？此操作不可復原。`))return;
   let estimateOps=0;
   if(type==='rep'||type==='all')estimateOps+=students().length;
@@ -10063,6 +10095,11 @@ async function clearData(type){
         p.forEach(k=>localStorage.removeItem(k));
         localStorage.removeItem(PENDING_KEY);
       }catch(e){}
+    }
+    if(type==='blackSign'||type==='jury'||type==='schedule'||type==='all'){
+      // ★ 新學期／清成績時，舊版黑簽標記也一併清掉（以前漏掉，才會一直留到下學期）
+      _clearBlackSignAll();
+      try{renderJuryTable();}catch(e){}
     }
     if(type==='jurySignup'||type==='all'){
       Object.keys(DB.jurySignup||{}).forEach(tid=>{
@@ -14606,7 +14643,7 @@ Object.keys(_fnMap).forEach(function(name){ window[name] = _fnMap[name]; });
 
 // ★ 版本標記：畫面右下角顯示小字，方便確認瀏覽器載入的是不是最新的 app.js（若還是舊版會顯示不同或沒有）
 (function(){
-  const V='2026-12-08-r';window.APP_VERSION=V;
+  const V='2026-12-08-s';window.APP_VERSION=V;
   try{
     const el=document.createElement('div');
     el.id='app-version-tag';el.textContent='程式版本 '+V;
