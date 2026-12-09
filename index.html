@@ -45,7 +45,7 @@
 // if('serviceWorker' in navigator){ ... }
 </script>
 <link rel="stylesheet" href="css/style.css">
-<script src="js/firebase.js?v=2026-12-08-r"></script>
+<script src="js/firebase.js?v=2026-12-08-s"></script>
 </head>
 <body>
 
@@ -1446,6 +1446,10 @@
               <button class="btn btn-d btn-sm" onclick="clearData('jurySignup')">清除</button>
             </div>
             <div style="display:flex;align-items:center;justify-content:space-between;padding:12px;border:1px solid var(--border);border-radius:var(--r)">
+              <div><div style="font-size:14px;font-weight:600;margin-bottom:3px">清除舊版黑簽標記</div><div style="font-size:12px;color:var(--muted)">清除現場評分頁出現的「黑簽全曲」標籤（舊版留下的資料，不影響成績）</div></div>
+              <button class="btn btn-d btn-sm" onclick="clearData('blackSign')">清除</button>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:12px;border:1px solid var(--border);border-radius:var(--r)">
               <div><div style="font-size:14px;font-weight:600;margin-bottom:3px">清除考場排程安排</div><div style="font-size:12px;color:var(--muted)">清空所有考場的學生出場安排（新學期重新排程用）</div></div>
               <button class="btn btn-d btn-sm" onclick="clearData('schedule')">清除</button>
             </div>
@@ -1581,6 +1585,6 @@
     <button class="bs-exit" onclick="exitBigScreen()">離開大螢幕</button>
   </div>
 </div>
-<script src="js/app.js?v=2026-12-08-r"></script>
+<script src="js/app.js?v=2026-12-08-s"></script>
 </body>
 </html>
