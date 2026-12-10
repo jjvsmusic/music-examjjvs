@@ -2593,7 +2593,10 @@ function submitRep(){
   window._submittingRep=true;
   setTimeout(()=>{window._submittingRep=false;},2000);
   const u=ST.user;if(!u)return;
-  const majorInst=document.getElementById('r-major-inst').value;
+  // ★ 主修／副修／選修樂器由音樂科辦設定，學生不得自行修改或刪除：送出時再擋一次（即使畫面被繞過也不會寫入）
+  const _lock={major:u.major||'',minor:u.minor||'',elective:u.elective||''};
+  let majorInst=document.getElementById('r-major-inst').value;
+  if(_lock.major&&majorInst!==_lock.major){_repNotifyInstAttempt('major',majorInst?'modify':'delete',majorInst);majorInst=_lock.major;}
   if(!majorInst){showToast('請選擇主修樂器','err');window._submittingRep=false;return;}
   // ★ 修正 #E4：長度檢查（避免單一文件超過 1MB 上限）
   const tooLong=(s)=>s&&typeof s==='string'&&s.length>500;
@@ -2620,14 +2623,16 @@ function submitRep(){
   { const [_a,_t]=_repAssigned('major');u.major_ac=_a;u.major_at=_t; }
   u.major_fc=document.getElementById('r-major-fc').value;
   u.major_ft=document.getElementById('r-major-ft').value;
-  const minorInst=document.getElementById('r-minor-inst').value;
+  let minorInst=document.getElementById('r-minor-inst').value;
+  if(_lock.minor&&minorInst!==_lock.minor){_repNotifyInstAttempt('minor',minorInst?'modify':'delete',minorInst);minorInst=_lock.minor;}
   u.minor=minorInst||null;
   u.minor_ac=minorInst?_repAssigned('minor')[0]:'';
   u.minor_at=minorInst?_repAssigned('minor')[1]:'';
   u.minor_fc=minorInst?document.getElementById('r-minor-fc').value:'';
   u.minor_ft=minorInst?document.getElementById('r-minor-ft').value:'';
   const hasElec=document.getElementById('r-elec-tog').checked;
-  const elecInst=hasElec?document.getElementById('r-elec-inst').value:'';
+  let elecInst=hasElec?document.getElementById('r-elec-inst').value:'';
+  if(_lock.elective&&elecInst!==_lock.elective){_repNotifyInstAttempt('elective',elecInst?'modify':'delete',elecInst);elecInst=_lock.elective;}
   u.elective=elecInst||null;
   u.elec_ac=elecInst?_repAssigned('elective')[0]:'';
   u.elec_at=elecInst?_repAssigned('elective')[1]:'';
@@ -2733,11 +2738,96 @@ function renderRepPage(){
   }
 }
 
+// ════════════════════════════════════════════════
+// ★ 學生端：主修／副修／選修樂器鎖定
+//   管理員（音樂科辦）已設定的樂器，學生不能自行更改或刪除；
+//   若學生嘗試（改下拉、取消選修勾選、副修改成「不填」），畫面還原、跳出提示，並通知後台。
+//   後台尚未設定（空白）的修別仍可由學生填報。
+// ════════════════════════════════════════════════
+const _REP_TYPE_CN={major:'主修',minor:'副修',elective:'選修'};
+const _REP_LOCK_IDS={'r-major-cat':'major','r-major-inst':'major','r-minor-cat':'minor','r-minor-inst':'minor','r-elec-tog':'elective','r-elec-cat':'elective','r-elec-inst':'elective'};
+function _repInstLabel(id){return DB.instruments.items.find(i=>i.id===id)?.name||id||'（無）';}
+// 通知後台（寫入 repInstChanges，管理員首頁「樂器異動通知」會顯示）
+function _repNotifyInstAttempt(type,action,toInst,toText){
+  const u=ST.user;if(!u||!u.id)return;
+  const now=Date.now();
+  window._repAttemptAt=window._repAttemptAt||{};
+  const key=u.id+'_'+type;
+  if(now-(window._repAttemptAt[key]||0)<30000)return; // 30 秒內同一修別只通知一次，避免洗版
+  window._repAttemptAt[key]=now;
+  const notice={
+    studentId:u.id,studentName:u.name,class:u.class,seat:u.seat,
+    kind:'attempt',
+    changes:[{type,label:_REP_TYPE_CN[type],from:_repInstLabel(u[type]),
+      to:action==='delete'?'刪除此修別':(toText||('改為 '+_repInstLabel(toInst))),attempt:true}],
+    at:new Date().toISOString(),read:false
+  };
+  const id=u.id+'_'+type+'_'+now;
+  try{fbSet('repInstChanges',id,notice);}catch(e){console.warn('[樂器鎖定] 通知寫入失敗',e);}
+  if(!DB.repInstChanges)DB.repInstChanges={};
+  DB.repInstChanges[id]=notice;
+}
+// 把某修別的畫面還原成後台設定值
+function _repRestoreInstUI(type){
+  const u=ST.user;if(!u||!u[type])return;
+  const setV=(id,v)=>{const el=document.getElementById(id);if(el)el.value=v||'';};
+  const pre=type==='elective'?'r-elec':('r-'+type);
+  const inst=DB.instruments.items.find(i=>i.id===u[type]);
+  if(type==='elective'){
+    const tog=document.getElementById('r-elec-tog');if(tog)tog.checked=true;
+    const area=document.getElementById('r-elec-area');if(area)area.style.display='block';
+  }
+  if(!inst)return;
+  const catSel=document.getElementById(pre+'-cat');
+  if(catSel&&![...catSel.options].some(o=>o.value===inst.cat)){
+    DB.instruments.categories.slice().sort((a,b)=>a.order-b.order).forEach(c=>catSel.appendChild(new Option(c.name,c.id)));
+  }
+  setV(pre+'-cat',inst.cat);
+  filterRepInst(type);
+  const instSel=document.getElementById(pre+'-inst');
+  if(instSel&&![...instSel.options].some(o=>o.value===u[type])){
+    instSel.innerHTML='';
+    DB.instruments.items.filter(i=>i.cat===inst.cat).sort((a,b)=>a.order-b.order).forEach(i=>instSel.appendChild(new Option(i.name,i.id)));
+  }
+  setV(pre+'-inst',u[type]);
+  if(type==='minor'){const r=document.getElementById('r-minor-rep');if(r)r.style.display='block';}
+}
+// 全域攔截（capture）：先於各欄位原本的 onchange 執行
+document.addEventListener('change',function(e){
+  const type=_REP_LOCK_IDS[e.target&&e.target.id];
+  if(!type)return;
+  const u=ST.user;
+  if(!u||u.role!=='student'||!u[type])return; // 非學生，或後台尚未設定此修別 → 放行
+  e.stopImmediatePropagation();e.stopPropagation();
+  const id=e.target.id;
+  let action='modify',toInst='',toText='';
+  if(id==='r-elec-tog')action='delete';
+  else if(id.endsWith('-cat')){
+    action=e.target.value?'modify':'delete';
+    const cn=DB.instruments.categories.find(c=>c.id===e.target.value)?.name;
+    toText=cn?'更改大項類別為「'+cn+'」':'';
+  }
+  else{toInst=e.target.value;action=toInst?'modify':'delete';}
+  _repRestoreInstUI(type);
+  _repNotifyInstAttempt(type,action,toInst,toText);
+  alert('【'+_REP_TYPE_CN[type]+'】樂器已由音樂科辦設定，學生無法自行修改或刪除。\n\n如有疑問，請聯絡音樂科辦。\n（系統已通知音樂科辦）');
+},true);
+function _repApplyInstLock(){
+  const u=ST.user;if(!u)return;
+  Object.keys(_REP_LOCK_IDS).forEach(id=>{
+    const type=_REP_LOCK_IDS[id];const el=document.getElementById(id);if(!el)return;
+    const locked=!!u[type];
+    el.style.opacity=locked?'0.75':'';
+    el.title=locked?'此樂器由音樂科辦設定，無法自行修改；如有疑問請聯絡音樂科辦':'';
+  });
+}
+window._repApplyInstLock=_repApplyInstLock;window._repNotifyInstAttempt=_repNotifyInstAttempt;
+
 window._autoFillRepInstruments=_autoFillRepInstruments;
 function _autoFillRepInstruments(){
   const u=ST.user;if(!u)return;
   const setV=(id,v)=>{const el=document.getElementById(id);if(el)el.value=v||'';};
-  // ★ 不再鎖定樂器選單：學生可自行修改（若管理員設定有誤）
+  // ★ 已設定的樂器由 _repApplyInstLock 與全域 change 攔截鎖定（學生不得自行修改／刪除）
   // 顯示提示說明已有預設值
   const hasAdminSet=u.major||u.minor||u.elective;
   if(hasAdminSet){
@@ -2745,7 +2835,7 @@ function _autoFillRepInstruments(){
     if(!hint){
       hint=document.createElement('div');hint.id='rep-admin-set-hint';
       hint.style.cssText='margin-bottom:10px;padding:8px 12px;background:#e8f4fd;border-left:3px solid var(--steel);border-radius:var(--r);font-family:DM Mono,monospace;font-size:10px;color:var(--steel)';
-      hint.textContent='ℹ 管理員已為您預設樂器，如有錯誤可自行修改。';
+      hint.textContent='🔒 主修／副修／選修樂器由音樂科辦設定，無法自行修改或刪除；如有疑問請聯絡音樂科辦。';
       const formArea=document.getElementById('rep-form-area');
       if(formArea)formArea.insertBefore(hint,formArea.firstChild);
     }
@@ -2812,6 +2902,7 @@ function _autoFillRepInstruments(){
       }
     });
   }
+  _repApplyInstLock();
   // ★ 載入完成後觸發指定曲規則建議
   setTimeout(()=>{
     if(u.major)aprApply('major');
@@ -3303,7 +3394,12 @@ function _teaIsMine(s){
 function _teaVisibleTypes(s){
   const own=['major','minor','elective'].filter(k=>s[k]&&_teaOwnsType(s,k));
   if(own.length||!_teaIsMine(s))return own;
-  return ['major','minor','elective'].filter(k=>s[k]&&!DB.teacherTypeOverrides?.[s.id+'_'+k]);
+  // 只排除「管理員明確指定（且仍有效）給其他老師／指定不評」的修別；猜測得來的比對結果不算
+  return ['major','minor','elective'].filter(k=>{
+    if(!s[k])return false;
+    const c=_resolveTeacherForType(s.id,s[k],k).confidence;
+    return c!=='override-none'&&c!=='override';
+  });
 }
 // 「我的名單」中但仍無法顯示的學生（原因：沒有設定修別樂器／管理員已指定給別的老師）
 function _teaHiddenStudents(cf){
@@ -11309,12 +11405,23 @@ window.openReportCardModal=openReportCardModal;
 //   人工指定（teacherTypeOverrides）優先；回傳 {names:[...], confidence:'override'|'unique'|'multi'|'none'|'override-none'}
 function _resolveTeacherForTypeBase(studentId, instId, type){
   // ① 人工指定優先
+  // ★ 修正：換學期後管理員重新分配指導老師，舊學期留下的「人工指定」若指到已不再指導此生的老師，視為過期，忽略
+  const _stillGuides=nm=>{
+    if(!nm)return false;
+    return DB.users.some(u=>u.role==='teacher'&&u.name===nm&&(
+      (DB.teacherStudents?.[u.id]||[]).includes(studentId)||
+      (u.selfStudents&&typeof u.selfStudents==='object'&&Array.isArray(u.selfStudents[studentId]))));
+  };
   if(type){
     const ov=DB.teacherTypeOverrides?.[studentId+'_'+type];
     if(ov){
       if(ov.none)return {names:[], confidence:'override-none'};
-      if(Array.isArray(ov.teacherNames)&&ov.teacherNames.length)return {names:ov.teacherNames.slice(), confidence:'override'};
-      if(ov.teacherName)return {names:[ov.teacherName], confidence:'override'};
+      if(Array.isArray(ov.teacherNames)&&ov.teacherNames.length){
+        const live=ov.teacherNames.filter(_stillGuides);
+        if(live.length)return {names:live, confidence:'override'};
+      } else if(ov.teacherName&&_stillGuides(ov.teacherName)){
+        return {names:[ov.teacherName], confidence:'override'};
+      }
     }
   }
   // 哪些老師指導這位學生
@@ -11337,7 +11444,8 @@ function _resolveTeacherForTypeBase(studentId, instId, type){
   if(type){
     const tc=DB.teacherComments?.[studentId]?.[type];
     const authorName=tc?.teacherName||(tc?.teacherId?(DB.users.find(u=>u.id===tc.teacherId)?.name||''):'');
-    if(authorName)return {names:[authorName], confidence:'unique'};
+    // ★ 修正：評語作者若已不是此生目前的指導老師（例如上學期的舊老師），不採用
+    if(authorName&&(!teacherObjs.length||teacherObjs.some(t=>t.name===authorName)))return {names:[authorName], confidence:'unique'};
   }
 
   // ④ fallback：此生只有一位指導老師時，直接採用（即使專長未標記符合）
@@ -12818,11 +12926,12 @@ function updateStats(){
 function renderAdminInstChangeNotices(){
   const panel=document.getElementById('admin-inst-change-panel');
   if(!panel)return;
-  const notices=Object.values(DB.repInstChanges||{}).filter(n=>!n.read);
+  const noticeEntries=Object.entries(DB.repInstChanges||{}).filter(([k,n])=>!n.read).sort((a,b)=>String(b[1].at).localeCompare(String(a[1].at)));
+  const notices=noticeEntries.map(([k,n])=>({...n,_key:k}));
   if(!notices.length){panel.innerHTML='';return;}
   panel.innerHTML=`<div style="background:#fff3cd;border:1px solid #ffc107;border-left:4px solid var(--gold);border-radius:var(--r);padding:14px 16px;margin-bottom:16px">
     <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
-      <div style="font-family:'DM Mono',monospace;font-size:10px;letter-spacing:2px;color:#856404;font-weight:700">⚠ 學生樂器填報與管理員設定不符（共 ${notices.length} 筆）</div>
+      <div style="font-family:'DM Mono',monospace;font-size:10px;letter-spacing:2px;color:#856404;font-weight:700">⚠ 學生樂器異動通知（填報不符／嘗試修改刪除，共 ${notices.length} 筆）</div>
       <button class="btn btn-s btn-xs" onclick="markAllInstChangesRead()">全部標為已讀</button>
     </div>
     ${notices.map(n=>`
@@ -12837,11 +12946,11 @@ function renderAdminInstChangeNotices(){
                 <span style="font-family:'DM Mono',monospace;font-size:8px;color:var(--steel);background:var(--cream);padding:1px 6px;border-radius:10px;margin-right:4px">${c.label}</span>
                 <span style="color:var(--rust)">原設定：${c.from}</span>
                 <span style="margin:0 4px;color:var(--muted)">→</span>
-                <span style="color:var(--sage);font-weight:600">學生填報：${c.to}</span>
+                <span style="color:${c.attempt?'var(--rust)':'var(--sage)'};font-weight:600">${c.attempt?'學生嘗試：':'學生填報：'}${c.to}${c.attempt?'（系統已阻擋，未更動）':''}</span>
               </div>`).join('')}
           </div>
         </div>
-        <button class="btn btn-s btn-xs" onclick="markInstChangeRead('${n.studentId}')">已讀</button>
+        <button class="btn btn-s btn-xs" onclick="markInstChangeRead('${n._key}')">已讀</button>
       </div>`).join('')}
   </div>`;
 }
@@ -12849,7 +12958,8 @@ window.renderAdminInstChangeNotices=renderAdminInstChangeNotices;
 
 function markInstChangeRead(studentId){
   // 找對應的 key
-  const key=Object.keys(DB.repInstChanges||{}).find(k=>DB.repInstChanges[k].studentId===studentId);
+  // 參數可以是通知的 key（新）或學生 ID（舊）
+  const key=DB.repInstChanges&&DB.repInstChanges[studentId]?studentId:Object.keys(DB.repInstChanges||{}).find(k=>DB.repInstChanges[k].studentId===studentId);
   if(!key)return;
   DB.repInstChanges[key].read=true;
   fbSet('repInstChanges',key,{...DB.repInstChanges[key],read:true});
@@ -14677,7 +14787,7 @@ Object.keys(_fnMap).forEach(function(name){ window[name] = _fnMap[name]; });
 
 // ★ 版本標記：畫面右下角顯示小字，方便確認瀏覽器載入的是不是最新的 app.js（若還是舊版會顯示不同或沒有）
 (function(){
-  const V='2026-12-10-b';window.APP_VERSION=V;
+  const V='2026-12-10-d';window.APP_VERSION=V;
   try{
     const el=document.createElement('div');
     el.id='app-version-tag';el.textContent='程式版本 '+V;
