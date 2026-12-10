@@ -3295,6 +3295,17 @@ function _teaOwnsType(s,k){
 function _teaVisibleTypes(s){
   return ['major','minor','elective'].filter(k=>s[k]&&_teaOwnsType(s,k));
 }
+// ★ 修正：「是否已評量」一律從 DB.teacherComments 即時推算，不再依賴存在 users 文件上、
+//   可能過期/被覆蓋的 teaDone 旗標。分數 0 也算已填；null / 空字串 / NaN 不算。
+function _teaHasScore(sid,k){
+  const v=DB.teacherComments?.[sid]?.[k]?.score;
+  return v!==undefined&&v!==null&&v!==''&&!isNaN(Number(v));
+}
+function _teaStuDone(s,types){
+  const ts=types||['major','minor','elective'].filter(k=>s[k]);
+  return ts.some(k=>_teaHasScore(s.id,k));
+}
+window._teaHasScore=_teaHasScore;window._teaStuDone=_teaStuDone;
 // ════════════════════════════════════════════════
 // ★ 教師自行新增學生到「我的名單」
 //   存在教師自己的使用者文件：users.selfStudents = { 學生ID: ['major','minor',...] }
@@ -3446,7 +3457,7 @@ function renderTeaTable(){
     .filter(s=>!cf||s.class===cf)
     .filter(s=>_teaVisibleTypes(s).length>0)
     .sort((a,b)=>DB.classes.indexOf(a.class)-DB.classes.indexOf(b.class)||a.seat-b.seat);
-  const done=stus.filter(s=>s.teaDone).length;
+  const done=stus.filter(s=>_teaStuDone(s,_teaVisibleTypes(s))).length;
   const el1=document.getElementById('tea-done-n'),el2=document.getElementById('tea-total-n'),el3=document.getElementById('tea-prog');
   if(el1)el1.textContent=done;if(el2)el2.textContent=stus.length;
   if(el3)el3.style.width=stus.length?(done/stus.length*100)+'%':'0%';
@@ -3466,11 +3477,11 @@ function renderTeaTable(){
     const tc=DB.teacherComments[s.id]||{};
     const types=_teaVisibleTypes(s);
     // ★ 任一修別有填即為完成（綠點）
-    const allDone=types.some(k=>tc[k]?.score!==undefined);
+    const allDone=_teaStuDone(s,types);
     // 每個修別：inline 勾選框 + 展開填寫
     const typeRows=types.map(k=>{
       const t=tc[k];
-      const done=t?.score!==undefined;
+      const done=_teaHasScore(s.id,k);
       const scoreColor=done&&t.score<60?'color:var(--red)':'color:var(--sage)';
       return `<div class="tea-type-row" id="ttr-${s.id}-${k}" style="border-bottom:1px solid var(--cream);padding:8px 14px">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
@@ -3514,7 +3525,8 @@ function renderTeaTable(){
         <div>
           <strong>${s.name}</strong>
           <span style="font-family:DM Mono,monospace;font-size:9px;color:var(--muted);margin-left:8px">${s.class}·座${s.seat}</span>
-          ${s.repDone?'<span class="badge b-elective" style="margin-left:6px">已填報</span>':'<span class="badge b-absent" style="margin-left:6px">未填報</span>'}
+          ${allDone?'<span class="badge b-elective" style="margin-left:6px">已評量</span>':'<span class="badge b-absent" style="margin-left:6px">未評量</span>'}
+          <span style="font-family:DM Mono,monospace;font-size:9px;margin-left:6px;color:${s.repDone?'var(--sage)':'var(--muted)'}" title="學生是否已完成曲目填報（與老師評量無關）">${s.repDone?'曲目已填':'曲目未填'}</span>
         </div>
         <span class="dot ${allDone?'dg':'dr'}" title="${allDone?'已完成評量':'尚未完成評量'}"></span>
       </div>
@@ -3574,10 +3586,9 @@ function teaInlineSave(sid,type){
      teacherName:_a?_a.name:(DB.teacherComments[sid][type]?.teacherName||'')};}
   const s=DB.users.find(u=>u.id===sid);
   if(s){
-    const types=['major','minor','elective'].filter(k=>s[k]);
-    // ★ 只要有任何一個修別已填，就標記為 teaDone
-    s.teaDone=types.some(k=>DB.teacherComments[sid]?.[k]?.score!==undefined);
-    fbSet('users',s.id,s);
+    // ★ 只要有任何一個修別已填，就標記為 teaDone（只寫此欄位，不覆蓋學生其他資料）
+    s.teaDone=_teaStuDone(s);
+    fbSet('users',s.id,{teaDone:s.teaDone});
   }
   fbSet('teacherComments',sid,{...DB.teacherComments[sid]});
   _tdqCommit(sid,type,_dq);
@@ -3702,7 +3713,7 @@ function teaWizStart(){
   const stuSel=document.getElementById('tea-wiz-stu');
   stuSel.innerHTML='<option value="">— 請選學生 —</option>'+
     myStus.map(s=>{
-      const done=['major','minor','elective'].filter(k=>s[k]).every(k=>DB.teacherComments[s.id]?.[k]?.score!==undefined);
+      const done=_teaStuDone(s);
       return `<option value="${s.id}">${s.class}·${s.seat} ${s.name}${done?' ✓':''}`;
     }).join('');
   TWZ.cls='';TWZ.sid='';TWZ.type='';
@@ -3766,7 +3777,7 @@ function teaWizPickClass(){
   const stuSel=document.getElementById('tea-wiz-stu');
   stuSel.innerHTML='<option value="">— 請選學生 —</option>'+
     myStus.map(s=>{
-      const done=['major','minor','elective'].filter(k=>s[k]).every(k=>DB.teacherComments[s.id]?.[k]?.score!==undefined);
+      const done=_teaStuDone(s);
       return `<option value="${s.id}">${s.class}·${s.seat} ${s.name}${done?' ✓':''}`;
     }).join('');
   // 保持在 step1，讓使用者繼續從學生下拉選
@@ -3881,9 +3892,8 @@ function teaWizSave(){
      teacherName:_a?_a.name:(DB.teacherComments[sid][type]?.teacherName||'')};}
   const s=DB.users.find(u=>u.id===sid);
   if(s){
-    const types=['major','minor','elective'].filter(k=>s[k]);
-    s.teaDone=types.some(k=>DB.teacherComments[sid]?.[k]?.score!==undefined);
-    fbSet('users',s.id,s);
+    s.teaDone=_teaStuDone(s);
+    fbSet('users',s.id,{teaDone:s.teaDone});
   }
   fbSet('teacherComments',sid,{...DB.teacherComments[sid]});
   _tdqCommit(sid,type,_dq);
@@ -3923,7 +3933,7 @@ function teaWizSaveAndNext(){
     const nextPending=allStus.slice(curIdx+1).find(s=>{
       const types=['major','minor','elective'].filter(k=>s[k]);
       // ★ 任一修別填完就不算 incomplete
-      return !types.some(k=>DB.teacherComments[s.id]?.[k]?.score!==undefined);
+      return !_teaStuDone(s,types);
     });
     if(nextPending){
       const stuSel=document.getElementById('tea-wiz-stu');
@@ -3975,7 +3985,7 @@ function teaCheckAllDone(){
     if(!types.length)return false;
     // ★ score===0 也算填寫完成（用 !== undefined 而非 truthy 判斷）
     // ★ 改為 some：只要有任一修別已填即算完成
-    return !types.some(k=>DB.teacherComments[s.id]?.[k]?.score!==undefined&&DB.teacherComments[s.id]?.[k]?.score!==null);
+    return !_teaStuDone(s,types);
   });
   if(!incomplete.length&&allStus.length>0){
     const confirmDiv=document.getElementById('tea-all-done-banner');
@@ -7731,7 +7741,7 @@ function renderAdminStudents(){
     <td style="color:var(--muted)">${iname(s.elective)||'—'}</td>
     <td style="vertical-align:top;padding-top:5px">${roomCell}</td>
     <td style="text-align:center"><span class="dot ${s.repDone?'dg':'dr'}" title="${s.repDone?'已填報':'未填報'}"></span></td>
-    <td style="text-align:center"><span class="dot ${s.teaDone?'dg':'dr'}" title="${s.teaDone?'已評量':'未評量'}"></span></td>
+    <td style="text-align:center"><span class="dot ${_teaStuDone(s)?'dg':'dr'}" title="${_teaStuDone(s)?'已評量':'未評量'}"></span></td>
     <td><div class="bg"><button class="btn btn-s btn-xs" onclick="editUser('${s.id}')">編輯</button><button class="btn btn-s btn-xs" onclick="resetUserPwd('${s.id}')">重置</button><button class="btn btn-d btn-xs" onclick="deleteUser('${s.id}')">刪</button></div></td>
   </tr>`;}).join('');
   // 每次重繪後重設全選狀態
@@ -13241,9 +13251,8 @@ function approvePendingScore(pendingId){
       fbSet('teacherComments',rec.sid,{...DB.teacherComments[rec.sid]});
       const s=DB.users.find(u=>u.id===rec.sid);
       if(s){
-        const types=['major','minor','elective'].filter(k=>s[k]);
-        s.teaDone=types.some(k=>DB.teacherComments[rec.sid]?.[k]?.score!==undefined);
-        fbSet('users',s.id,s);
+        s.teaDone=_teaStuDone(s);
+        fbSet('users',s.id,{teaDone:s.teaDone});
       }
     }
   } else if(rec.kind==='jury'){
@@ -13283,9 +13292,8 @@ function rejectPendingScore(pendingId){
     fbSet('teacherComments',rec.sid,{...DB.teacherComments[rec.sid]});
     const s=DB.users.find(u=>u.id===rec.sid);
     if(s){
-      const types=['major','minor','elective'].filter(k=>s[k]);
-      s.teaDone=types.some(k=>DB.teacherComments[rec.sid]?.[k]?.score!==undefined);
-      fbSet('users',s.id,s);
+      s.teaDone=_teaStuDone(s);
+      fbSet('users',s.id,{teaDone:s.teaDone});
     }
   } else if(rec.kind==='jury'){
     if(!DB.juryScores[rec.roomId])DB.juryScores[rec.roomId]={};
