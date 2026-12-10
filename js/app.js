@@ -3292,8 +3292,33 @@ function _teaOwnsType(s,k){
   if(info.confidence==='override-none')return false;
   return info.names.includes(ST.user?.name);
 }
+// ★ 修正：學生「明明在老師的指導名單內」卻整個消失的問題。
+//   原本只看系統「猜」的負責老師（依專長/評語作者比對），猜到別的老師就把該修別藏起來，
+//   若學生所有修別都被藏起來，這位學生就完全不會出現在老師的評量頁。
+//   現在：若依比對結果一個修別都沒有，但學生確實在「我的名單」中，則顯示所有「管理員沒有明確指定給別人」的修別。
+function _teaIsMine(s){
+  const tid=ST.user?.id;
+  return !!tid&&_teaMyStudentIds(tid).includes(s.id);
+}
 function _teaVisibleTypes(s){
-  return ['major','minor','elective'].filter(k=>s[k]&&_teaOwnsType(s,k));
+  const own=['major','minor','elective'].filter(k=>s[k]&&_teaOwnsType(s,k));
+  if(own.length||!_teaIsMine(s))return own;
+  return ['major','minor','elective'].filter(k=>s[k]&&!DB.teacherTypeOverrides?.[s.id+'_'+k]);
+}
+// 「我的名單」中但仍無法顯示的學生（原因：沒有設定修別樂器／管理員已指定給別的老師）
+function _teaHiddenStudents(cf){
+  return getMyStudents().filter(s=>!cf||s.class===cf).filter(s=>!_teaVisibleTypes(s).length).map(s=>{
+    const has=['major','minor','elective'].some(k=>s[k]);
+    return {name:s.name,cls:s.class,seat:s.seat,why:has?'管理員已將其修別指定給其他老師':'尚未設定任何修別樂器（主修／副修／選修）'};
+  });
+}
+function _teaHiddenNoticeHtml(cf){
+  if(ST.role==='admin'&&ST._teaViewAll)return '';
+  const h=_teaHiddenStudents(cf);if(!h.length)return '';
+  return `<div style="padding:10px 14px;margin-bottom:10px;background:#fff7e6;border-left:3px solid var(--gold);font-size:12px;line-height:1.8">
+    ⚠ 您的名單中有 <strong>${h.length}</strong> 位學生目前無法評量：<br>`+
+    h.map(x=>`${escHtml(x.cls||'')}${x.seat?'・座'+x.seat:''} <strong>${escHtml(x.name)}</strong>（${x.why}）`).join('<br>')+
+    `<br><span style="color:var(--muted)">請聯絡管理員確認學生的修別樂器或師生對照；也可用「＋ 新增學生」自行加入。</span></div>`;
 }
 // ★ 修正：「是否已評量」一律從 DB.teacherComments 即時推算，不再依賴存在 users 文件上、
 //   可能過期/被覆蓋的 teaDone 旗標。分數 0 也算已填；null / 空字串 / NaN 不算。
@@ -3465,7 +3490,7 @@ function renderTeaTable(){
   const ob=document.getElementById('tea-overview-body');if(!ob)return;
   if(!stus.length){
     const isAdminMine=ST.role==='admin'&&!ST._teaViewAll;
-    ob.innerHTML=`<div style="padding:16px;background:var(--cream);border-radius:var(--r);text-align:center">
+    ob.innerHTML=_teaHiddenNoticeHtml(cf)+`<div style="padding:16px;background:var(--cream);border-radius:var(--r);text-align:center">
       <div style="font-family:\'DM Mono\',monospace;font-size:11px;color:var(--muted);margin-bottom:12px">
         ${isAdminMine?'您目前在「我的學生」模式，尚未設定指導學生。可切換至「全部學生」，或至後台教師名單設定指導學生。':'目前尚無指派給您的學生。您可以自行搜尋並加入名單，或等候管理員指派。'}
       </div>
@@ -3533,6 +3558,7 @@ function renderTeaTable(){
       ${typeRows}
     </div>`;
   }).join('');
+  ob.innerHTML=_teaHiddenNoticeHtml(cf)+ob.innerHTML;
 }
 
 window.renderTeaTable=renderTeaTable;
@@ -14651,7 +14677,7 @@ Object.keys(_fnMap).forEach(function(name){ window[name] = _fnMap[name]; });
 
 // ★ 版本標記：畫面右下角顯示小字，方便確認瀏覽器載入的是不是最新的 app.js（若還是舊版會顯示不同或沒有）
 (function(){
-  const V='2026-12-08-s';window.APP_VERSION=V;
+  const V='2026-12-10-b';window.APP_VERSION=V;
   try{
     const el=document.createElement('div');
     el.id='app-version-tag';el.textContent='程式版本 '+V;
