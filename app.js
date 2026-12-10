@@ -2301,7 +2301,11 @@ function _repExtrasState(force){
   const uid=ST.user?.id||'';
   if(force||!ST._repExtras||ST._repExtrasUid!==uid){
     const u=ST.user||{};
-    ST._repExtras={major:_normExtras(u.major_extra),minor:_normExtras(u.minor_extra),elective:_normExtras(u.elec_extra)};
+    const _ex=(t,key)=>{
+      if(!u[t]&&u.id){const r=_iaRec(u.id,t);if(r&&r.status==='pending')return _normExtras(r.extra);}
+      return _normExtras(u[key]);
+    };
+    ST._repExtras={major:_ex('major','major_extra'),minor:_ex('minor','minor_extra'),elective:_ex('elective','elec_extra')};
     ST._repExtrasUid=uid;
   }
   return ST._repExtras;
@@ -2409,15 +2413,15 @@ function previewRep(){
   const hasElec=document.getElementById('r-elec-tog').checked;
   const elecInst=hasElec?document.getElementById('r-elec-inst').value:'';
   const sections=[];
-  sections.push({header:'主修 · '+iname(majorInst),rows:[
+  sections.push({header:'主修 · '+iname(majorInst)+((ST.user&&ST.user.major)?'':'　⏳新增，需音樂科辦審核'),rows:[
     {lbl:'指定曲',val:escHtml(_repAssignedText('major'))},
     {lbl:'自選曲',val:(document.getElementById('r-major-fc').value||'—')+' — '+(document.getElementById('r-major-ft').value||'—')},
   ]});
-  if(minorInst)sections.push({header:'副修 · '+iname(minorInst),rows:[
+  if(minorInst)sections.push({header:'副修 · '+iname(minorInst)+((ST.user&&ST.user.minor)?'':'　⏳新增，需音樂科辦審核'),rows:[
     {lbl:'指定曲',val:escHtml(_repAssignedText('minor'))},
     {lbl:'自選曲',val:(document.getElementById('r-minor-fc').value||'—')+' — '+(document.getElementById('r-minor-ft').value||'—')},
   ]});
-  if(hasElec&&elecInst)sections.push({header:'選修 · '+iname(elecInst),rows:[
+  if(hasElec&&elecInst)sections.push({header:'選修 · '+iname(elecInst)+((ST.user&&ST.user.elective)?'':'　⏳新增，需音樂科辦審核'),rows:[
     {lbl:'指定曲',val:escHtml(_repAssignedText('elective'))},
     {lbl:'自選曲',val:(document.getElementById('r-elec-fc').value||'—')+' — '+(document.getElementById('r-elec-ft').value||'—')},
   ]});
@@ -2510,7 +2514,22 @@ function renderRepDoneInfo(){
           </div>`).join('')}
       </div>
     </div>`).join('');
-  el.innerHTML = infoHtml + (sectHtml || '<p style="color:var(--muted);font-size:13px">無填報資料</p>');
+  // ★ 待審核／未獲同意的新增修別
+  const _cnT={major:'主修',minor:'副修',elective:'選修加考'};
+  const pendHtml=['major','minor','elective'].map(t=>{
+    if(u[t])return '';
+    const r=_iaRec(u.id,t);if(!r)return '';
+    const pcs=[[r.ac,r.at,'指定曲'],[r.fc,r.ft,'自選曲']].filter(x=>x[0]||x[1])
+      .map(x=>`<div style="font-size:12px;color:var(--muted);margin-top:3px">${x[2]}：${escHtml(x[0]||'—')} — ${escHtml(x[1]||'—')}</div>`).join('');
+    if(r.status==='pending')return `<div style="border:1px dashed var(--gold);background:#fff8e6;border-radius:var(--r);padding:12px 16px;margin-bottom:12px">
+        <div style="font-weight:700;font-size:14px">⏳ ${_cnT[t]}：${escHtml(iname(r.inst))} <span style="font-size:11px;color:#856404;font-weight:600">（待音樂科辦審核，同意後才會生效）</span></div>${pcs}</div>`;
+    if(r.status==='rejected')return `<div style="border:1px solid var(--rust);background:#fdecea;border-radius:var(--r);padding:12px 16px;margin-bottom:12px">
+        <div style="font-weight:700;font-size:14px;color:var(--rust)">✗ ${_cnT[t]}：${escHtml(iname(r.inst))} 未獲同意</div>
+        ${r.reviewReason?`<div style="font-size:12px;margin-top:4px">音樂科辦說明：${escHtml(r.reviewReason)}</div>`:''}
+        <div style="font-size:11px;color:var(--muted);margin-top:4px">如有疑問請聯絡音樂科辦；也可按「修改填報」重新申請。</div></div>`;
+    return '';
+  }).join('');
+  el.innerHTML = infoHtml + ((sectHtml+pendHtml) || '<p style="color:var(--muted);font-size:13px">無填報資料</p>');
 }
 window.renderRepDoneInfo=renderRepDoneInfo;
 
@@ -2534,6 +2553,7 @@ function editRep(){
   // 預填回原本資料
   const u=ST.user;if(!u)return;
   const setV=(id,v)=>{const el=document.getElementById(id);if(el)el.value=v||'';};
+  setTimeout(()=>{try{_repPendingPrefill();_repApplyInstLock();}catch(e){console.warn(e);}},0); // 待審核中的新增修別也帶回表單
   // 主修
   if(u.major){
     const inst=DB.instruments.items.find(i=>i.id===u.major);
@@ -2595,6 +2615,9 @@ function submitRep(){
   const u=ST.user;if(!u)return;
   // ★ 主修／副修／選修樂器由音樂科辦設定，學生不得自行修改或刪除：送出時再擋一次（即使畫面被繞過也不會寫入）
   const _lock={major:u.major||'',minor:u.minor||'',elective:u.elective||''};
+  // 送出前快照：後台尚未設定的修別不直接寫入學生資料（改走待審核），事後要還原
+  const _prevKeys=['major','minor','elective'].reduce((a,t)=>a.concat([t],Object.values(_REP_UKEY[t])),[]);
+  const _prev={};_prevKeys.forEach(k=>{_prev[k]=u[k];});
   let majorInst=document.getElementById('r-major-inst').value;
   if(_lock.major&&majorInst!==_lock.major){_repNotifyInstAttempt('major',majorInst?'modify':'delete',majorInst);majorInst=_lock.major;}
   if(!majorInst){showToast('請選擇主修樂器','err');window._submittingRep=false;return;}
@@ -2675,6 +2698,29 @@ function submitRep(){
     u.minor_extra=minorInst?_clean('minor'):[];
     u.elec_extra=elecInst?_clean('elective'):[];
   }
+  { // ★ 後台尚未設定的修別：改建立「待審核申請」，還原學生資料（同意後才生效）
+    const _forms={major:majorInst,minor:minorInst,elective:elecInst};
+    const nowIso=new Date().toISOString();
+    window._lastPendingTypes=[];
+    ['major','minor','elective'].forEach(t=>{
+      const id=_iaId(u.id,t);const ex=DB.pendingApprovals?.[id];
+      if(!_lock[t]&&_forms[t]){
+        const K=_REP_UKEY[t];
+        const rec={kind:'instAdd',sid:u.id,studentName:u.name,class:u.class||'',seat:u.seat||'',scoreType:t,inst:_forms[t],
+          ac:u[K.ac]||'',at:u[K.at]||'',fc:u[K.fc]||'',ft:u[K.ft]||'',extra:Array.isArray(u[K.ex])?u[K.ex]:[],
+          status:'pending',submittedBy:u.id,submittedByName:u.name,submittedAt:nowIso,
+          reviewReason:'',reviewedAt:'',reviewedBy:'',reviewedByName:''};
+        if(!DB.pendingApprovals)DB.pendingApprovals={};
+        DB.pendingApprovals[id]=rec;fbSet('pendingApprovals',id,rec);
+        window._lastPendingTypes.push(t);
+        // 還原學生本人資料（未經同意不生效）
+        [t].concat(Object.values(K)).forEach(k=>{if(_prev[k]===undefined)delete u[k];else u[k]=_prev[k];});
+      } else if(!_lock[t]&&ex&&ex.kind==='instAdd'&&ex.status==='pending'){
+        // 學生把尚未審核的申請清空 → 視為撤回
+        delete DB.pendingApprovals[id];fbDelete('pendingApprovals',id);
+      }
+    });
+  }
   u.repDone=true;
   // ★ Write the COMPLETE user object to avoid partial-write data loss
   fbSet('users',u.id,u);
@@ -2710,6 +2756,11 @@ function submitRep(){
   if(msgEl){msgEl.style.display=msg?'block':'none';msgEl.querySelector('.rep-confirm-text').textContent=msg;}
   renderAdminStudents();updateStats();
   showToast('曲目填報已送出 ✓','ok');
+  if((window._lastPendingTypes||[]).length){
+    const cn={major:'主修',minor:'副修',elective:'選修'};
+    const names=window._lastPendingTypes.map(t=>cn[t]).join('、');
+    setTimeout(()=>showToast('新增的「'+names+'」需音樂科辦審核同意後才會生效','warn'),1300);
+  }
 }
 
 
@@ -2823,6 +2874,48 @@ function _repApplyInstLock(){
 }
 window._repApplyInstLock=_repApplyInstLock;window._repNotifyInstAttempt=_repNotifyInstAttempt;
 
+// ════════════════════════════════════════════════
+// ★ 學生自行新增「後台尚未設定」的修別 → 需音樂科辦審核同意後才生效
+//   申請存在 pendingApprovals（kind:'instAdd'，id = ia_學生ID_修別），同意前不會寫入學生的 major/minor/elective，
+//   所以不影響考程、排程、老師名單與任何後台設定。
+// ════════════════════════════════════════════════
+const _REP_UKEY={
+  major:{ac:'major_ac',at:'major_at',fc:'major_fc',ft:'major_ft',ex:'major_extra'},
+  minor:{ac:'minor_ac',at:'minor_at',fc:'minor_fc',ft:'minor_ft',ex:'minor_extra'},
+  elective:{ac:'elec_ac',at:'elec_at',fc:'elec_fc',ft:'elec_ft',ex:'elec_extra'}
+};
+function _iaId(sid,t){return 'ia_'+sid+'_'+t;}
+function _iaRec(sid,t){const r=(DB.pendingApprovals||{})[_iaId(sid,t)];return (r&&r.kind==='instAdd')?r:null;}
+// 把「待審核」中的申請內容帶回填報表單（讓學生可繼續修改尚未審核的申請）
+function _repPendingPrefill(){
+  const u=ST.user;if(!u)return;
+  const setV=(id,v)=>{const el=document.getElementById(id);if(el)el.value=v||'';};
+  ['major','minor','elective'].forEach(t=>{
+    if(u[t])return;
+    const r=_iaRec(u.id,t);if(!r||r.status!=='pending')return;
+    const inst=DB.instruments.items.find(i=>i.id===r.inst);if(!inst)return;
+    const pre=t==='elective'?'r-elec':('r-'+t);
+    if(t==='elective'){
+      const tog=document.getElementById('r-elec-tog');if(tog)tog.checked=true;
+      const area=document.getElementById('r-elec-area');if(area)area.style.display='block';
+    }
+    const catSel=document.getElementById(pre+'-cat');
+    if(catSel&&![...catSel.options].some(o=>o.value===inst.cat)){
+      DB.instruments.categories.slice().sort((a,b)=>a.order-b.order).forEach(c=>catSel.appendChild(new Option(c.name,c.id)));
+    }
+    setV(pre+'-cat',inst.cat);filterRepInst(t);
+    const instSel=document.getElementById(pre+'-inst');
+    if(instSel&&![...instSel.options].some(o=>o.value===r.inst)){
+      instSel.innerHTML='';
+      DB.instruments.items.filter(i=>i.cat===inst.cat).sort((a,b)=>a.order-b.order).forEach(i=>instSel.appendChild(new Option(i.name,i.id)));
+    }
+    setV(pre+'-inst',r.inst);
+    setV(pre+'-ac',r.ac);setV(pre+'-at',r.at);setV(pre+'-fc',r.fc);setV(pre+'-ft',r.ft);
+    if(t==='minor'){const rp=document.getElementById('r-minor-rep');if(rp)rp.style.display='block';}
+  });
+}
+window._repPendingPrefill=_repPendingPrefill;
+
 window._autoFillRepInstruments=_autoFillRepInstruments;
 function _autoFillRepInstruments(){
   const u=ST.user;if(!u)return;
@@ -2902,6 +2995,7 @@ function _autoFillRepInstruments(){
       }
     });
   }
+  _repPendingPrefill();
   _repApplyInstLock();
   // ★ 載入完成後觸發指定曲規則建議
   setTimeout(()=>{
@@ -3443,6 +3537,26 @@ function _persistSelfStudents(u){
   fbSet('users',u.id,{selfStudents:u.selfStudents||{}});
   if(ST.user&&ST.user.id===u.id)ST.user.selfStudents=u.selfStudents;
 }
+// ★ 老師自行新增學生 → 在「待處理」建立通知給後台（kind:'teaAdd'，id = ta_老師ID_學生ID），
+//   後台可一鍵把學生放進該老師的正式指導名單。老師移出名單（或後台已加入正式名單）時通知自動消失。
+function _taSync(me,sid){
+  const id='ta_'+me.id+'_'+sid;
+  const ex=(DB.pendingApprovals||{})[id];
+  const types=(me.selfStudents&&Array.isArray(me.selfStudents[sid]))?me.selfStudents[sid]:[];
+  const official=(DB.teacherStudents[me.id]||[]).includes(sid);
+  if(!DB.pendingApprovals)DB.pendingApprovals={};
+  if(!types.length||official){
+    if(ex&&ex.kind==='teaAdd'&&ex.status==='pending'){delete DB.pendingApprovals[id];try{fbDelete('pendingApprovals',id);}catch(e){}}
+    return;
+  }
+  const stu=DB.users.find(u=>u.id===sid);if(!stu)return;
+  const keep=ex&&ex.kind==='teaAdd'&&ex.status==='pending';
+  const rec={kind:'teaAdd',tid:me.id,teacherName:me.name,sid,studentName:stu.name,class:stu.class||'',seat:stu.seat||'',
+    types:types.slice(),status:'pending',submittedAt:keep?(ex.submittedAt||new Date().toISOString()):new Date().toISOString(),
+    reviewedAt:'',reviewedBy:'',reviewedByName:''};
+  DB.pendingApprovals[id]=rec;
+  try{fbSet('pendingApprovals',id,rec);}catch(e){console.warn('[teaAdd] 通知寫入失敗',e);}
+}
 function teaSelfAdd(sid,types){
   const me=DB.users.find(u=>u.id===ST.user?.id);if(!me)return false;
   const stu=DB.users.find(u=>u.id===sid&&u.role==='student');if(!stu)return false;
@@ -3450,6 +3564,7 @@ function teaSelfAdd(sid,types){
   const arr=Array.isArray(me.selfStudents[sid])?me.selfStudents[sid]:(me.selfStudents[sid]=[]);
   (Array.isArray(types)?types:[types]).forEach(t=>{if(stu[t]&&!arr.includes(t))arr.push(t);});
   _persistSelfStudents(me);
+  _taSync(me,sid);
   return true;
 }
 function teaSelfRemove(sid,type){
@@ -3459,6 +3574,7 @@ function teaSelfRemove(sid,type){
   me.selfStudents[sid]=me.selfStudents[sid].filter(t=>t!==type);
   if(!me.selfStudents[sid].length)delete me.selfStudents[sid];
   _persistSelfStudents(me);
+  _taSync(me,sid);
   renderTeaTable();
   showToast('已移出名單','warn');
 }
@@ -12928,8 +13044,18 @@ function renderAdminInstChangeNotices(){
   if(!panel)return;
   const noticeEntries=Object.entries(DB.repInstChanges||{}).filter(([k,n])=>!n.read).sort((a,b)=>String(b[1].at).localeCompare(String(a[1].at)));
   const notices=noticeEntries.map(([k,n])=>({...n,_key:k}));
-  if(!notices.length){panel.innerHTML='';return;}
-  panel.innerHTML=`<div style="background:#fff3cd;border:1px solid #ffc107;border-left:4px solid var(--gold);border-radius:var(--r);padding:14px 16px;margin-bottom:16px">
+  const _iaN=_iaPendingCount();
+  _iaUpdateTabBadge();
+  const iaHtml=_iaN?`<div style="background:#e8f4fd;border:1px solid var(--steel);border-left:4px solid var(--steel);border-radius:var(--r);padding:12px 16px;margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+    <div style="font-size:13px"><strong>🎻 有 ${_iaN} 筆學生新增修別（樂器）待審核</strong><span style="color:var(--muted);font-size:12px">　同意後才會列入名單與考程</span></div>
+    <button class="btn btn-p btn-xs" onclick="swAdminTab('approvals',document.getElementById('admin-tab-approvals'))">前往審核</button></div>`:'';
+  if(ST.role==='admin'&&!window._taBackfilled&&DB.users.some(u=>u.role==='teacher')){window._taBackfilled=true;try{_taBackfill();}catch(e){console.warn(e);}}
+  const _taN=_taPendingCount();
+  const taHtml=_taN?`<div style="background:#fff8e6;border:1px solid var(--gold);border-left:4px solid var(--gold);border-radius:var(--r);padding:12px 16px;margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+    <div style="font-size:13px"><strong>👩‍🏫 有 ${_taN} 筆老師自行新增學生名單</strong><span style="color:var(--muted);font-size:12px">　可能是指導名單漏設，請確認並補進正式名單</span></div>
+    <button class="btn btn-p btn-xs" onclick="swAdminTab('approvals',document.getElementById('admin-tab-approvals'))">前往處理</button></div>`:'';
+  if(!notices.length){panel.innerHTML=taHtml+iaHtml;return;}
+  panel.innerHTML=taHtml+iaHtml+`<div style="background:#fff3cd;border:1px solid #ffc107;border-left:4px solid var(--gold);border-radius:var(--r);padding:14px 16px;margin-bottom:16px">
     <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
       <div style="font-family:'DM Mono',monospace;font-size:10px;letter-spacing:2px;color:#856404;font-weight:700">⚠ 學生樂器異動通知（填報不符／嘗試修改刪除，共 ${notices.length} 筆）</div>
       <button class="btn btn-s btn-xs" onclick="markAllInstChangesRead()">全部標為已讀</button>
@@ -13747,21 +13873,175 @@ function _dqCardsHtml(){
     </div>`};
 }
 
+// ════════════════════════════════════════════════
+// ★ 管理員：老師自行新增學生名單的通知（名單漏設時，一鍵補進該老師的正式名單）
+// ════════════════════════════════════════════════
+// 補建通知：本功能上線前，老師已自行新增的學生（只補「從未有紀錄」的，不覆蓋已處理的）
+function _taBackfill(){
+  if(!DB.users.some(u=>u.role==='teacher'))return;
+  const now=new Date().toISOString();
+  DB.users.filter(u=>u.role==='teacher'&&u.selfStudents&&typeof u.selfStudents==='object'&&!Array.isArray(u.selfStudents)).forEach(t=>{
+    Object.keys(t.selfStudents).forEach(sid=>{
+      const id='ta_'+t.id+'_'+sid;
+      if((DB.pendingApprovals||{})[id])return;
+      const types=Array.isArray(t.selfStudents[sid])?t.selfStudents[sid]:[];
+      const stu=DB.users.find(u=>u.id===sid&&u.role==='student');
+      if(!types.length||!stu||(DB.teacherStudents[t.id]||[]).includes(sid))return;
+      const rec={kind:'teaAdd',tid:t.id,teacherName:t.name,sid,studentName:stu.name,class:stu.class||'',seat:stu.seat||'',
+        types:types.slice(),status:'pending',submittedAt:now,reviewedAt:'',reviewedBy:'',reviewedByName:''};
+      DB.pendingApprovals[id]=rec;
+      try{fbSet('pendingApprovals',id,rec);}catch(e){}
+    });
+  });
+}
+function _taPendingCount(){return Object.values(DB.pendingApprovals||{}).filter(r=>r&&r.kind==='teaAdd'&&r.status==='pending').length;}
+function _taCardsHtml(){
+  const fmt=iso=>{if(!iso)return '';try{return new Date(iso).toLocaleString('zh-TW',{hour12:false});}catch(e){return iso;}};
+  const all=Object.entries(DB.pendingApprovals||{}).filter(([id,r])=>r&&r.kind==='teaAdd');
+  const pending=all.filter(([id,r])=>r.status==='pending').sort((a,b)=>(a[1].submittedAt||'').localeCompare(b[1].submittedAt||''));
+  const handled=all.filter(([id,r])=>r.status!=='pending').sort((a,b)=>(b[1].reviewedAt||'').localeCompare(a[1].reviewedAt||''));
+  const card=([id,r])=>{
+    const st=DB.users.find(u=>u.id===r.sid);
+    const tea=DB.users.find(u=>u.id===r.tid);
+    const tn={major:'主修',minor:'副修',elective:'選修'};
+    const typesTxt=(r.types||[]).map(k=>tn[k]+(st&&st[k]?'（'+escHtml(iname(st[k]))+'）':'')).join('、');
+    const inList=(DB.teacherStudents[r.tid]||[]).includes(r.sid);
+    const stat=r.status==='pending'?'<span class="appr-st appr-pending">⏳ 待處理</span>':(r.status==='added'?'<span class="appr-st appr-ok">✓ 已加入正式名單</span>':'<span class="appr-st appr-no">已略過</span>');
+    return `<div class="appr-card ${r.status}">
+      <div class="appr-head"><div><span class="appr-type">老師自行新增</span><strong class="appr-stu">${escHtml(r.teacherName||(tea?tea.name:r.tid))} 老師 → ${escHtml(st?`${st.name}（${st.class}·座${st.seat}）`:(r.studentName||r.sid))}</strong></div></div>
+      <div class="appr-detail">新增的修別：${typesTxt||'—'}</div>
+      <div class="appr-meta">${fmt(r.submittedAt)}${inList&&r.status==='pending'?'　（此生已在該老師的指導名單內）':''}</div>
+      ${r.status!=='pending'?`<div class="appr-review">${stat} <span class="appr-meta">由 ${escHtml(r.reviewedByName||'-')} 於 ${fmt(r.reviewedAt)}</span></div>`:''}
+      <div class="appr-acts">${r.status==='pending'
+        ?`<button class="btn btn-g btn-sm" onclick="taAddOfficial('${id}')">✓ 加入該老師的正式名單</button> <button class="btn btn-b btn-sm" onclick="openTeaStuModal('${r.tid}')">調整指導名單…</button> <button class="btn btn-s btn-sm" onclick="taDismiss('${id}')">略過</button>`
+        :`<button class="btn btn-s btn-sm" onclick="taDelete('${id}')">🗑 刪除紀錄</button>`}</div>
+    </div>`;
+  };
+  return {pendingCount:pending.length,html:`
+    <div class="card" style="margin-bottom:18px;border-left:3px solid var(--gold)">
+      <div class="card-t">👩‍🏫 老師自行新增學生名單 — 待處理（${pending.length}）</div>
+      <p style="font-size:13px;color:var(--muted);margin-bottom:12px;line-height:1.7">老師在評量頁用「＋ 搜尋並新增學生」加入名單時會列在這裡，通常代表<strong>後台漏設了該老師的指導學生</strong>。按「加入該老師的正式名單」即可補正；若該生其實不屬於此老師，請按「略過」並到該老師的「指導的學生」調整。</p>
+      <div class="appr-list">${pending.length?pending.map(card).join(''):'<div class="appr-empty">目前沒有老師自行新增的名單</div>'}</div>
+      ${handled.length?`<div style="margin-top:14px;font-size:12px;font-weight:700;color:var(--muted)">已處理（${handled.length}）</div><div class="appr-list">${handled.map(card).join('')}</div>`:''}
+    </div>`};
+}
+function taAddOfficial(id){
+  const rec=DB.pendingApprovals?.[id];
+  if(!rec||rec.kind!=='teaAdd'||rec.status!=='pending'){showToast('此通知已處理或不存在','warn');return;}
+  const tea=DB.users.find(u=>u.id===rec.tid),stu=DB.users.find(u=>u.id===rec.sid);
+  if(!tea||!stu){showToast('找不到老師或學生','err');return;}
+  const list=(DB.teacherStudents[rec.tid]||[]).slice();
+  if(!list.includes(rec.sid))list.push(rec.sid);
+  DB.teacherStudents[rec.tid]=list;
+  fbSet('teacherStudents',rec.tid,{list});
+  rec.status='added';rec.reviewedAt=new Date().toISOString();rec.reviewedBy=ST.user?.id||'admin';rec.reviewedByName=ST.user?.name||'管理員';
+  fbSet('pendingApprovals',id,rec);
+  try{renderAdminTeachers();}catch(e){}
+  try{renderAdminInstChangeNotices();}catch(e){}
+  renderPendingApprovalsPage();
+  showToast('已將「'+stu.name+'」加入 '+tea.name+' 老師的正式名單 ✓','ok');
+}
+function taDismiss(id){
+  const rec=DB.pendingApprovals?.[id];
+  if(!rec||rec.kind!=='teaAdd'||rec.status!=='pending')return;
+  rec.status='dismissed';rec.reviewedAt=new Date().toISOString();rec.reviewedBy=ST.user?.id||'admin';rec.reviewedByName=ST.user?.name||'管理員';
+  fbSet('pendingApprovals',id,rec);
+  try{renderAdminInstChangeNotices();}catch(e){}
+  renderPendingApprovalsPage();
+}
+function taDelete(id){
+  if(!confirm('確定刪除此紀錄？（不會影響老師名單）'))return;
+  delete DB.pendingApprovals[id];fbDelete('pendingApprovals',id);renderPendingApprovalsPage();
+}
+window.taAddOfficial=taAddOfficial;window.taDismiss=taDismiss;window.taDelete=taDelete;
+
+// ════════════════════════════════════════════════
+// ★ 管理員：學生新增修別（樂器）申請審核
+// ════════════════════════════════════════════════
+const _IA_CN={major:'主修',minor:'副修',elective:'選修加考'};
+function _iaUpdateTabBadge(){
+  const tabBtn=document.getElementById('admin-tab-approvals');if(!tabBtn)return;
+  const n=Object.values(DB.pendingApprovals||{}).filter(r=>r&&r.status==='pending').length;
+  tabBtn.innerHTML='📋 審核（分數／扣考／樂器／名單）'+(n>0?` <span class="approval-badge">${n}</span>`:'');
+}
+function _iaPendingCount(){return Object.values(DB.pendingApprovals||{}).filter(r=>r&&r.kind==='instAdd'&&r.status==='pending').length;}
+function _iaCardsHtml(){
+  const fmt=iso=>{if(!iso)return '';try{return new Date(iso).toLocaleString('zh-TW',{hour12:false});}catch(e){return iso;}};
+  const all=Object.entries(DB.pendingApprovals||{}).filter(([id,r])=>r&&r.kind==='instAdd');
+  const pending=all.filter(([id,r])=>r.status==='pending').sort((a,b)=>(a[1].submittedAt||'').localeCompare(b[1].submittedAt||''));
+  const handled=all.filter(([id,r])=>r.status!=='pending').sort((a,b)=>(b[1].reviewedAt||'').localeCompare(a[1].reviewedAt||''));
+  const card=([id,r])=>{
+    const st=DB.users.find(u=>u.id===r.sid);
+    const stat=r.status==='pending'?'<span class="appr-st appr-pending">⏳ 待審核</span>':(r.status==='approved'?'<span class="appr-st appr-ok">✓ 已同意</span>':'<span class="appr-st appr-no">✗ 不同意</span>');
+    const pcs=[[r.ac,r.at,'指定曲'],[r.fc,r.ft,'自選曲']].filter(x=>x[0]||x[1]).map(x=>x[2]+'：'+escHtml(x[0]||'—')+' — '+escHtml(x[1]||'—')).join('<br>');
+    const cur=st&&st[r.scoreType]?`（目前已設定：${escHtml(iname(st[r.scoreType]))}）`:'';
+    return `<div class="appr-card ${r.status}">
+      <div class="appr-head"><div><span class="appr-type">新增${_IA_CN[r.scoreType]||r.scoreType}</span><strong class="appr-stu">${escHtml(st?`${st.name}（${st.class}·座${st.seat}）`:(r.studentName||r.sid))}</strong></div></div>
+      <div class="appr-detail">申請樂器：<strong>${escHtml(iname(r.inst))}</strong> ${cur}</div>
+      ${pcs?`<div class="appr-reason"><span class="appr-reason-l">學生填報曲目：</span><br>${pcs}</div>`:''}
+      <div class="appr-meta">${fmt(r.submittedAt)}</div>
+      ${r.status!=='pending'?`<div class="appr-review">${stat} <span class="appr-meta">由 ${escHtml(r.reviewedByName||'-')} 於 ${fmt(r.reviewedAt)}</span></div>${r.reviewReason?`<div class="appr-reason"><span class="appr-reason-l">說明：</span>${escHtml(r.reviewReason)}</div>`:''}`:''}
+      <div class="appr-acts">${r.status==='pending'
+        ?`<button class="btn btn-g btn-sm" onclick="iaApprove('${id}')">✓ 同意加入</button> <button class="btn btn-d btn-sm" onclick="iaReject('${id}')">✗ 不同意</button>`
+        :`<button class="btn btn-s btn-sm" onclick="iaDelete('${id}')">🗑 刪除紀錄</button>`}</div>
+    </div>`;
+  };
+  return {pendingCount:pending.length,html:`
+    <div class="card" style="margin-bottom:18px;border-left:3px solid var(--steel)">
+      <div class="card-t">🎻 學生新增修別審核 — 待審核（${pending.length}）</div>
+      <p style="font-size:13px;color:var(--muted);margin-bottom:12px;line-height:1.7">學生在曲目填報時，自行填寫「後台尚未設定」的主修／副修／選修，會列在這裡。<strong>同意</strong>：該樂器與學生填報的曲目才會正式寫入學生資料（之後學生不能自行更改）；<strong>不同意</strong>：不會更動任何設定，學生會看到說明。</p>
+      <div class="appr-list">${pending.length?pending.map(card).join(''):'<div class="appr-empty">目前沒有待審核的新增修別申請</div>'}</div>
+      ${handled.length?`<div style="margin-top:14px;font-size:12px;font-weight:700;color:var(--muted)">已處理（${handled.length}）</div><div class="appr-list">${handled.map(card).join('')}</div>`:''}
+    </div>`};
+}
+function iaApprove(id){
+  const rec=DB.pendingApprovals?.[id];
+  if(!rec||rec.kind!=='instAdd'||rec.status!=='pending'){showToast('此申請已處理或不存在','warn');return;}
+  const u=DB.users.find(x=>x.id===rec.sid);
+  if(!u){showToast('找不到此學生','err');return;}
+  const t=rec.scoreType,K=_REP_UKEY[t];
+  if(u[t]&&u[t]!==rec.inst&&!confirm('此學生的'+_IA_CN[t]+'目前已設定為「'+iname(u[t])+'」，同意後將改為「'+iname(rec.inst)+'」，確定嗎？'))return;
+  if(!confirm('同意 '+u.name+' 新增'+_IA_CN[t]+'「'+iname(rec.inst)+'」？\n同意後會正式列入名單與考試對象。'))return;
+  const patch={};
+  patch[t]=rec.inst;
+  patch[K.ac]=rec.ac||'';patch[K.at]=rec.at||'';patch[K.fc]=rec.fc||'';patch[K.ft]=rec.ft||'';
+  patch[K.ex]=Array.isArray(rec.extra)?rec.extra:[];
+  Object.assign(u,patch);
+  fbSet('users',u.id,patch);
+  rec.status='approved';rec.reviewedAt=new Date().toISOString();rec.reviewedBy=ST.user?.id||'admin';rec.reviewedByName=ST.user?.name||'管理員';
+  fbSet('pendingApprovals',id,rec);
+  try{renderAdminStudents();}catch(e){}try{updateStats();}catch(e){}
+  renderPendingApprovalsPage();
+  showToast('已同意，'+u.name+' 的'+_IA_CN[t]+'已加入 ✓','ok');
+}
+function iaReject(id){
+  const rec=DB.pendingApprovals?.[id];
+  if(!rec||rec.kind!=='instAdd'||rec.status!=='pending'){showToast('此申請已處理或不存在','warn');return;}
+  const reason=prompt('不同意的原因（會顯示給學生，可留空）：','');
+  if(reason===null)return;
+  rec.status='rejected';rec.reviewReason=(reason||'').trim();rec.reviewedAt=new Date().toISOString();rec.reviewedBy=ST.user?.id||'admin';rec.reviewedByName=ST.user?.name||'管理員';
+  fbSet('pendingApprovals',id,rec);
+  renderPendingApprovalsPage();
+  showToast('已回覆不同意（學生資料未更動）','ok');
+}
+function iaDelete(id){
+  if(!confirm('確定刪除此紀錄？（不會影響學生已生效的樂器設定）'))return;
+  delete DB.pendingApprovals[id];fbDelete('pendingApprovals',id);renderPendingApprovalsPage();
+}
+window.iaApprove=iaApprove;window.iaReject=iaReject;window.iaDelete=iaDelete;
+
 // 渲染管理員審核頁
 function renderPendingApprovalsPage(){
   const tab=document.getElementById('at-approvals');
   if(!tab)return;
-  const all=Object.entries(DB.pendingApprovals||{}).filter(([id,r])=>r&&r.kind!=='disq'); // 扣考建議另列
+  const all=Object.entries(DB.pendingApprovals||{}).filter(([id,r])=>r&&r.kind!=='disq'&&r.kind!=='instAdd'&&r.kind!=='teaAdd'); // 扣考建議、樂器新增申請、老師自行新增名單另列
   const _dqUi=_dqCardsHtml();
   const pending=all.filter(([id,r])=>r.status==='pending');
   const handled=all.filter(([id,r])=>r.status!=='pending').sort((a,b)=>(b[1].reviewedAt||'').localeCompare(a[1].reviewedAt||''));
   // 更新 tab 標籤上的待審數量
-  const tabBtn=document.getElementById('admin-tab-approvals');
-  if(tabBtn){
-    const _n=pending.length+_dqUi.pendingCount;
-    const badge=_n>0?` <span class="approval-badge">${_n}</span>`:'';
-    tabBtn.innerHTML='📋 審核（分數／扣考）'+badge;
-  }
+  const _iaUi=_iaCardsHtml();
+  const _taUi=_taCardsHtml();
+  _iaUpdateTabBadge();
   const fmtTime=iso=>{if(!iso)return '';try{const d=new Date(iso);return d.toLocaleString('zh-TW',{hour12:false});}catch(e){return iso;}};
   // 建立分頁內容
   const renderRow=([id,r])=>{
@@ -13802,7 +14082,7 @@ function renderPendingApprovalsPage(){
   const handledHTML=handled.length
     ? handled.map(renderRow).join('')
     : '<div class="appr-empty">尚無已處理紀錄</div>';
-  tab.innerHTML=_dqUi.html+`
+  tab.innerHTML=_taUi.html+_iaUi.html+_dqUi.html+`
     <div class="card">
       <div class="card-t">📋 分數審核 — 待審核（${pending.length}）</div>
       <p style="font-size:13px;color:var(--muted);margin-bottom:14px;line-height:1.7">超過軟上限的分數會在此列出由您事後審核：<br>• <strong>現場評分</strong>超過該生年級上限（高一 ${DB.config.scoreCaps?.[1]??85} / 高二 ${DB.config.scoreCaps?.[2]??87} / 高三 ${DB.config.scoreCaps?.[3]??89} 分）→ 暫以年級上限計分，待審核。<br>• <strong>平時成績</strong>達 90 分（含）以上 → 分數已生效，列此事後審核。<br>同意 → 採用原分數；不同意 → 自動改為該項上限。<br>另外，所有分數一律不得超過 <strong>${DB.config.hardCap||95}</strong> 分（硬上限，輸入時直接擋下，不會進入審核）。<br><span style="color:var(--orange);font-size:12px">※ 教師與評審不會收到審核結果通知，請在所有評分結束後再統一處理。</span></p>
@@ -14787,7 +15067,7 @@ Object.keys(_fnMap).forEach(function(name){ window[name] = _fnMap[name]; });
 
 // ★ 版本標記：畫面右下角顯示小字，方便確認瀏覽器載入的是不是最新的 app.js（若還是舊版會顯示不同或沒有）
 (function(){
-  const V='2026-12-10-d';window.APP_VERSION=V;
+  const V='2026-12-10-f';window.APP_VERSION=V;
   try{
     const el=document.createElement('div');
     el.id='app-version-tag';el.textContent='程式版本 '+V;
