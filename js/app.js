@@ -2499,7 +2499,10 @@ function renderRepDoneInfo(){
         <span style="font-family:Cormorant Garamond,serif;font-size:18px">${s.icon}</span>
         <span style="font-family:\'DM Mono\',monospace;font-size:9px;letter-spacing:2px;text-transform:uppercase">${s.label}</span>
         <span style="font-size:13px;font-weight:600;color:var(--paper)">${s.inst}</span>
-        <button type="button" class="btn btn-o btn-xs" style="margin-left:auto;background:var(--paper)" onclick="repAddFromDone('${{'主修':'major','副修':'minor','選修加考':'elective'}[s.label]}')">＋ 新增曲目</button>
+        <span style="margin-left:auto;display:flex;gap:6px">
+          <button type="button" class="btn btn-xs" style="background:var(--paper);color:var(--ink);border:1px solid var(--gold);font-size:10px;padding:5px 10px" onclick="editRep()" title="修改此次填報的曲目">✎ 修改曲目</button>
+          <button type="button" class="btn btn-xs" style="background:var(--gold);color:var(--ink);border:1px solid var(--gold);font-size:10px;padding:5px 10px" onclick="repAddFromDone('${{'主修':'major','副修':'minor','選修加考':'elective'}[s.label]}')" title="除指定曲、自選曲外，再多報一首">＋ 新增曲目</button>
+        </span>
       </div>
       <div style="background:var(--white)">
         ${s.rows.map(r=>`
@@ -2522,11 +2525,11 @@ function renderRepDoneInfo(){
     const pcs=[[r.ac,r.at,'指定曲'],[r.fc,r.ft,'自選曲']].filter(x=>x[0]||x[1])
       .map(x=>`<div style="font-size:12px;color:var(--muted);margin-top:3px">${x[2]}：${escHtml(x[0]||'—')} — ${escHtml(x[1]||'—')}</div>`).join('');
     if(r.status==='pending')return `<div style="border:1px dashed var(--gold);background:#fff8e6;border-radius:var(--r);padding:12px 16px;margin-bottom:12px">
-        <div style="font-weight:700;font-size:14px">⏳ ${_cnT[t]}：${escHtml(iname(r.inst))} <span style="font-size:11px;color:#856404;font-weight:600">（待音樂科辦審核，同意後才會生效）</span></div>${pcs}</div>`;
+        <div style="font-weight:700;font-size:14px">⏳ ${_cnT[t]}：${escHtml(iname(r.inst))} <span style="font-size:11px;color:#856404;font-weight:600">（待音樂科辦審核，同意後才會生效）</span></div>${pcs}<button type=\"button\" class=\"btn btn-xs\" style=\"margin-top:8px;background:var(--paper);color:var(--ink);border:1px solid var(--gold);font-size:10px;padding:5px 10px\" onclick=\"editRep()\">✎ 修改申請</button></div>`;
     if(r.status==='rejected')return `<div style="border:1px solid var(--rust);background:#fdecea;border-radius:var(--r);padding:12px 16px;margin-bottom:12px">
         <div style="font-weight:700;font-size:14px;color:var(--rust)">✗ ${_cnT[t]}：${escHtml(iname(r.inst))} 未獲同意</div>
         ${r.reviewReason?`<div style="font-size:12px;margin-top:4px">音樂科辦說明：${escHtml(r.reviewReason)}</div>`:''}
-        <div style="font-size:11px;color:var(--muted);margin-top:4px">如有疑問請聯絡音樂科辦；也可按「修改填報」重新申請。</div></div>`;
+        <div style="font-size:11px;color:var(--muted);margin-top:4px">如有疑問請聯絡音樂科辦；也可按上方「✎ 修改曲目」重新申請。</div></div>`;
     return '';
   }).join('');
   el.innerHTML = infoHtml + ((sectHtml+pendHtml) || '<p style="color:var(--muted);font-size:13px">無填報資料</p>');
@@ -2544,12 +2547,23 @@ function repAddFromDone(k){
 window.repAddFromDone=repAddFromDone;
 
 function backToRepForm(){document.getElementById('rep-form-area').style.display='block';document.getElementById('rep-preview').style.display='none';}
+// 「修改曲目」提示列：已送出的資料會完整帶入表單，不會被清空；可隨時取消修改回到已送出的內容
+function _repEditBanner(show){const b=document.getElementById('rep-edit-banner');if(b)b.style.display=show?'flex':'none';}
+function cancelEditRep(){
+  document.getElementById('rep-form-area').style.display='none';
+  const pv=document.getElementById('rep-preview');if(pv)pv.style.display='none';
+  document.getElementById('rep-done-card').style.display='block';
+  _repEditBanner(false);
+  renderRepDoneInfo();
+}
+window.cancelEditRep=cancelEditRep;
 function editRep(){
   _repExtrasState(true);
   ['major','minor','elective'].forEach(k=>{const b=document.getElementById('r-'+_REP_PREFIX[k]+'-extra');if(b)b.dataset.ready='';});
   _repExtraEnsureUI();_repNoAssignedEnsureUI();
   document.getElementById('rep-done-card').style.display='none';
   document.getElementById('rep-form-area').style.display='block';
+  _repEditBanner(true); // ★ 提示：這是「修改」，原資料已帶入
   // 預填回原本資料
   const u=ST.user;if(!u)return;
   const setV=(id,v)=>{const el=document.getElementById(id);if(el)el.value=v||'';};
@@ -2748,7 +2762,7 @@ function submitRep(){
   });
   document.getElementById('rep-form-area').style.display='none';
   document.getElementById('rep-preview').style.display='none';
-  document.getElementById('rep-done-card').style.display='block';
+  document.getElementById('rep-done-card').style.display='block';_repEditBanner(false);
   renderRepDoneInfo();
   // ★ 顯示管理員設定的填報確認訊息
   const msg=DB.config.repConfirmMsg||'';
@@ -2774,7 +2788,7 @@ function renderRepPage(){
   _repExtraEnsureUI(); // ★ 「新增曲目」按鈕與已填的額外曲目
   _repNoAssignedEnsureUI(); // ★ 「不需指定曲（無）」選項
   if(ST.user.repDone){
-    document.getElementById('rep-done-card').style.display='block';
+    document.getElementById('rep-done-card').style.display='block';_repEditBanner(false);
     document.getElementById('rep-form-area').style.display='none';
     document.getElementById('rep-preview').style.display='none';
     renderRepDoneInfo();
@@ -15067,7 +15081,7 @@ Object.keys(_fnMap).forEach(function(name){ window[name] = _fnMap[name]; });
 
 // ★ 版本標記：畫面右下角顯示小字，方便確認瀏覽器載入的是不是最新的 app.js（若還是舊版會顯示不同或沒有）
 (function(){
-  const V='2026-12-10-f';window.APP_VERSION=V;
+  const V='2026-12-11-b';window.APP_VERSION=V;
   try{
     const el=document.createElement('div');
     el.id='app-version-tag';el.textContent='程式版本 '+V;
