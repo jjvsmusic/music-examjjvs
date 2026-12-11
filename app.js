@@ -14301,14 +14301,37 @@ function _renderJsupSubmittedSummary(tid){
 window._renderJsupSubmittedSummary=_renderJsupSubmittedSummary;
 
 // 允許教師修改已送出的報名（重新開啟填報區）
-function _jsupReopenForm(){
-  const summaryEl=document.getElementById('jsup-submitted-summary');
-  const formEl=document.getElementById('jsup-form-area');
-  if(summaryEl)summaryEl.style.display='none';
-  if(formEl)formEl.style.display='block';
-  showToast('您可以修改後重新送出報名','');
+// ★ 修正：原本只把空白的填報區「顯示」出來，沒有把考場與選項畫出來，所以看起來什麼都不能改。
+//   現在會完整畫出所有考場與目前的選擇（可改參加與否、改勾其他考場），並提供「取消修改」。
+function _jsupEditBanner(show){
+  const formEl=document.getElementById('jsup-form-area');if(!formEl)return;
+  let b=document.getElementById('jsup-edit-banner');
+  if(!b){
+    b=document.createElement('div');b.id='jsup-edit-banner';
+    b.style.cssText='display:none;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px;padding:12px 16px;background:#fff8e6;border:1px solid var(--gold);border-left:4px solid var(--gold);border-radius:var(--r);font-size:13px;line-height:1.7';
+    b.innerHTML='<span>✎ <strong>您正在修改已送出的報名</strong>：原本的選擇都已帶入，可改參加與否、也可勾選其他考場。改完請按「確認送出報名」才會更新；若不想改了，請按「取消修改」。</span><button type="button" class="btn btn-s btn-sm" onclick="cancelJsupEdit()">取消修改</button>';
+    formEl.insertBefore(b,formEl.firstChild);
+  }
+  b.style.display=show?'flex':'none';
 }
-window._jsupReopenForm=_jsupReopenForm;
+function _jsupReopenForm(){
+  const tid=ST.user?.id;if(!tid)return;
+  // 備份已送出的內容，取消修改時還原
+  try{window._jsupBackup=JSON.parse(JSON.stringify(DB.jurySignup[tid]||{}));}catch(e){window._jsupBackup=null;}
+  window._jsupEditing=true;
+  renderJurySignupPage(true);
+  _jsupEditBanner(true);
+  try{window.scrollTo({top:0,behavior:'smooth'});}catch(e){}
+  showToast('已帶入原本的選擇，修改後請按「確認送出報名」','');
+}
+function cancelJsupEdit(){
+  const tid=ST.user?.id;if(!tid)return;
+  if(window._jsupBackup)DB.jurySignup[tid]=window._jsupBackup;
+  window._jsupBackup=null;window._jsupEditing=false;
+  _jsupEditBanner(false);
+  _renderJsupSubmittedSummary(tid);
+}
+window._jsupReopenForm=_jsupReopenForm;window.cancelJsupEdit=cancelJsupEdit;
 
 // ★ 取得某位教師「專長」對應的考場；沒設定專長或比對不到時回傳全部（避免空白）
 function _jsupRoomsForTeacherObj(t){
@@ -14349,7 +14372,7 @@ function _jsupRoomsForTeacher(){
   const me=DB.users.find(u=>u.id===ST.user?.id)||ST.user||{};
   return _jsupRoomsForTeacherObj(me);
 }
-function renderJurySignupPage(){
+function renderJurySignupPage(forceForm){
   // 說明文字
   const noteEl=document.getElementById('jsup-note-text');
   if(noteEl)noteEl.textContent=DB.config.jurySignupNote||'';
@@ -14358,9 +14381,14 @@ function renderJurySignupPage(){
   const existing=DB.jurySignup[tid]||{};
   const opts=DB.config.jurySignupOptions||[];
 
-  // ★ 已送出時顯示確認摘要，隱藏填報區
-  _renderJsupSubmittedSummary(tid);
-  if(existing._submitted)return; // 已送出則不渲染填報區內容
+  // ★ 已送出時顯示確認摘要，隱藏填報區（forceForm＝老師按「修改報名內容」：要把填報區內容完整畫出來）
+  if(forceForm){
+    const _s=document.getElementById('jsup-submitted-summary'),_f=document.getElementById('jsup-form-area');
+    if(_s)_s.style.display='none';if(_f)_f.style.display='block';
+  }else{
+    _renderJsupSubmittedSummary(tid);
+    if(existing._submitted)return; // 已送出則不渲染填報區內容
+  }
 
   // 已送出狀態
   const statusEl=document.getElementById('jsup-submit-status');
@@ -14629,7 +14657,7 @@ function saveJurySignupDraft(){
   fbSet('jurySignup',tid,DB.jurySignup[tid]);
   const statusEl=document.getElementById('jsup-submit-status');
   if(statusEl)statusEl.innerHTML=`<span style="color:var(--orange)">草稿已暫存</span>`;
-  showToast('草稿已暫存 ✓','ok');
+  showToast(window._jsupEditing?'已暫存（尚未送出，請記得按「確認送出報名」）':'草稿已暫存 ✓','ok');
 }
 window.saveJurySignupDraft=saveJurySignupDraft;
 
@@ -14667,6 +14695,7 @@ function submitJurySignup(){
   const statusEl=document.getElementById('jsup-submit-status');
   if(statusEl)statusEl.innerHTML=`<span style="color:var(--sage)">✓ 已送出 ${new Date().toLocaleString('zh-TW',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})}</span>`;
   // ★ 顯示已送出確認摘要
+  window._jsupEditing=false;window._jsupBackup=null;_jsupEditBanner(false);
   _renderJsupSubmittedSummary(tid);
   showToast('報名已送出 ✓','ok');
 }
@@ -15081,7 +15110,7 @@ Object.keys(_fnMap).forEach(function(name){ window[name] = _fnMap[name]; });
 
 // ★ 版本標記：畫面右下角顯示小字，方便確認瀏覽器載入的是不是最新的 app.js（若還是舊版會顯示不同或沒有）
 (function(){
-  const V='2026-12-11-b';window.APP_VERSION=V;
+  const V='2026-12-11-c';window.APP_VERSION=V;
   try{
     const el=document.createElement('div');
     el.id='app-version-tag';el.textContent='程式版本 '+V;
