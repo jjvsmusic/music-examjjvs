@@ -1,4 +1,3 @@
-
 :root{
   --ink:#0f0c08;--paper:#f6f1e7;--cream:#ede7d9;
   --gold:#b5892a;--gold-l:#d4aa4a;--gold-bg:rgba(181,137,42,0.08);
@@ -650,3 +649,10 @@ tbody td{color:var(--ink)!important}
 @media (min-width:769px){
   .er-content{overflow-x:auto}
 }
+
+/* ★ 安全網：按鈕被內嵌樣式改成淺色底、卻沒指定文字色時，文字自動用深色，避免「白字白底」看不到 */
+.btn[style*="background:var(--paper)"]:not([style*="color:"]),
+.btn[style*="background:var(--white)"]:not([style*="color:"]),
+.btn[style*="background:var(--cream)"]:not([style*="color:"]),
+.btn[style*="background:#fff"]:not([style*="color:"]),
+.btn[style*="background: #fff"]:not([style*="color:"]){color:var(--ink)}
