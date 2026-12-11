@@ -1376,6 +1376,18 @@
 
       <!-- Jury Signup Admin Tab -->
       <div class="tc" id="at-jurysignup">
+        <!-- ★ 鎖定報名：接近考試時鎖定，老師僅能檢視自己勾選的考場，無法再修改 -->
+        <div class="card" style="margin-bottom:16px;border-left:4px solid var(--rust)">
+          <div class="card-t" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+            <span>🔒 鎖定報名</span>
+            <span id="jsup-lock-status" style="font-family:DM Mono,monospace;font-size:11px"></span>
+          </div>
+          <p style="font-family:DM Mono,monospace;font-size:10px;color:var(--muted);margin-bottom:10px;line-height:1.8">
+            接近考試時請鎖定：鎖定後老師只能看到<strong>自己勾選參與的考場資訊</strong>，無法再修改或送出，避免老師默默更動、後台不知情。<br>
+            未鎖定期間，老師若在送出後又修改，後台會在「審核」分頁與首頁收到通知。
+          </p>
+          <button id="jsup-lock-btn" class="btn btn-d" onclick="toggleJsupLock()">🔒 鎖定報名</button>
+        </div>
         <div class="g2" style="margin-bottom:16px">
           <div class="card">
             <div class="card-t">說明文字設定</div>
@@ -1589,6 +1601,6 @@
     <button class="bs-exit" onclick="exitBigScreen()">離開大螢幕</button>
   </div>
 </div>
-<script src="js/app.js?v=2026-12-11-c"></script>
+<script src="js/app.js?v=2026-12-11-d"></script>
 </body>
 </html>
