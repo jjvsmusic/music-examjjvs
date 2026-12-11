@@ -1408,6 +1408,9 @@ function loadAllFromFirebase(done, lightMode){
     if(jscfg){
       if(jscfg.note!==undefined)DB.config.jurySignupNote=jscfg.note;
       if(jscfg.options)DB.config.jurySignupOptions=jscfg.options;
+      DB.config.jurySignupLocked=!!jscfg.locked;
+      DB.config.jurySignupLockedAt=jscfg.lockedAt||'';
+      DB.config.jurySignupLockedBy=jscfg.lockedBy||'';
     }
 
     // — scheduleState（同步快照，不阻塞主流程） —
@@ -13064,12 +13067,16 @@ function renderAdminInstChangeNotices(){
     <div style="font-size:13px"><strong>🎻 有 ${_iaN} 筆學生新增修別（樂器）待審核</strong><span style="color:var(--muted);font-size:12px">　同意後才會列入名單與考程</span></div>
     <button class="btn btn-p btn-xs" onclick="swAdminTab('approvals',document.getElementById('admin-tab-approvals'))">前往審核</button></div>`:'';
   if(ST.role==='admin'&&!window._taBackfilled&&DB.users.some(u=>u.role==='teacher')){window._taBackfilled=true;try{_taBackfill();}catch(e){console.warn(e);}}
+  const _jcN=_jcPendingCount();
+  const jcHtml=_jcN?`<div style="background:#fdecea;border:1px solid var(--rust);border-left:4px solid var(--rust);border-radius:var(--r);padding:12px 16px;margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+    <div style="font-size:13px"><strong>✎ 有 ${_jcN} 筆老師修改了期末考評分報名</strong><span style="color:var(--muted);font-size:12px">　請核對並調整考場安排</span></div>
+    <button class="btn btn-d btn-xs" onclick="swAdminTab('approvals',document.getElementById('admin-tab-approvals'))">前往查看</button></div>`:'';
   const _taN=_taPendingCount();
   const taHtml=_taN?`<div style="background:#fff8e6;border:1px solid var(--gold);border-left:4px solid var(--gold);border-radius:var(--r);padding:12px 16px;margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
     <div style="font-size:13px"><strong>👩‍🏫 有 ${_taN} 筆老師自行新增學生名單</strong><span style="color:var(--muted);font-size:12px">　可能是指導名單漏設，請確認並補進正式名單</span></div>
     <button class="btn btn-p btn-xs" onclick="swAdminTab('approvals',document.getElementById('admin-tab-approvals'))">前往處理</button></div>`:'';
-  if(!notices.length){panel.innerHTML=taHtml+iaHtml;return;}
-  panel.innerHTML=taHtml+iaHtml+`<div style="background:#fff3cd;border:1px solid #ffc107;border-left:4px solid var(--gold);border-radius:var(--r);padding:14px 16px;margin-bottom:16px">
+  if(!notices.length){panel.innerHTML=jcHtml+taHtml+iaHtml;return;}
+  panel.innerHTML=jcHtml+taHtml+iaHtml+`<div style="background:#fff3cd;border:1px solid #ffc107;border-left:4px solid var(--gold);border-radius:var(--r);padding:14px 16px;margin-bottom:16px">
     <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
       <div style="font-family:'DM Mono',monospace;font-size:10px;letter-spacing:2px;color:#856404;font-weight:700">⚠ 學生樂器異動通知（填報不符／嘗試修改刪除，共 ${notices.length} 筆）</div>
       <button class="btn btn-s btn-xs" onclick="markAllInstChangesRead()">全部標為已讀</button>
@@ -13908,6 +13915,47 @@ function _taBackfill(){
     });
   });
 }
+// ════════════════════════════════════════════════
+// ★ 管理員：老師修改「期末考評分報名」的通知
+// ════════════════════════════════════════════════
+function _jcPendingCount(){return Object.values(DB.pendingApprovals||{}).filter(r=>r&&r.kind==='jsupChange'&&r.status==='pending').length;}
+function _jcCardsHtml(){
+  const fmt=iso=>{if(!iso)return '';try{return new Date(iso).toLocaleString('zh-TW',{hour12:false});}catch(e){return iso;}};
+  const all=Object.entries(DB.pendingApprovals||{}).filter(([id,r])=>r&&r.kind==='jsupChange');
+  const pending=all.filter(([id,r])=>r.status==='pending').sort((a,b)=>(a[1].submittedAt||'').localeCompare(b[1].submittedAt||''));
+  const handled=all.filter(([id,r])=>r.status!=='pending').sort((a,b)=>(b[1].reviewedAt||'').localeCompare(a[1].reviewedAt||''));
+  const card=([id,r])=>{
+    const rows=(r.changes||[]).map(c=>`<div style="padding:6px 0;border-bottom:1px dashed var(--border);font-size:13px"><strong>${escHtml(c.room)}</strong>：<span style="color:var(--muted)">${escHtml(c.from)}</span> <span style="color:var(--rust)">→</span> <strong>${escHtml(c.to)}</strong></div>`).join('');
+    return `<div class="appr-card ${r.status}">
+      <div class="appr-head"><div><span class="appr-type">修改報名</span><strong class="appr-stu">${escHtml(r.teacherName||r.tid)} 老師</strong></div></div>
+      <div class="appr-meta">${fmt(r.submittedAt)}</div>
+      <div style="margin:8px 0">${rows||'<span style="color:var(--muted)">（無明細）</span>'}</div>
+      ${r.status!=='pending'?`<div class="appr-review"><span class="appr-st appr-ok">✓ 已知悉</span> <span class="appr-meta">由 ${escHtml(r.reviewedByName||'-')} 於 ${fmt(r.reviewedAt)}</span></div>`:''}
+      <div class="appr-acts">${r.status==='pending'
+        ?`<button class="btn btn-g btn-sm" onclick="jcSeen('${id}')">✓ 知道了</button>`
+        :`<button class="btn btn-s btn-sm" onclick="jcDelete('${id}')">🗑 刪除紀錄</button>`}</div>
+    </div>`;
+  };
+  return {pendingCount:pending.length,html:`
+    <div class="card" style="margin-bottom:18px;border-left:3px solid var(--rust)">
+      <div class="card-t">✎ 老師修改期末考評分報名 — 待確認（${pending.length}）</div>
+      <p style="font-size:13px;color:var(--muted);margin-bottom:12px;line-height:1.7">老師在報名送出後又修改（改參加與否、改勾其他考場）時會列在這裡，請核對並據以調整考場安排。接近考試時可到「評分報名設定」按<strong>鎖定報名</strong>，鎖定後老師就無法再修改。</p>
+      <div class="appr-list">${pending.length?pending.map(card).join(''):'<div class="appr-empty">目前沒有待確認的修改</div>'}</div>
+      ${handled.length?`<div style="margin-top:14px;font-size:12px;font-weight:700;color:var(--muted)">已知悉（${handled.length}）</div><div class="appr-list">${handled.map(card).join('')}</div>`:''}
+    </div>`};
+}
+function jcSeen(id){
+  const rec=DB.pendingApprovals?.[id];if(!rec||rec.kind!=='jsupChange'||rec.status!=='pending')return;
+  rec.status='seen';rec.reviewedAt=new Date().toISOString();rec.reviewedByName=ST.user?.name||'管理員';
+  fbSet('pendingApprovals',id,rec);
+  try{renderAdminInstChangeNotices();}catch(e){}
+  renderPendingApprovalsPage();
+}
+function jcDelete(id){
+  if(!confirm('確定刪除此紀錄？'))return;
+  delete DB.pendingApprovals[id];fbDelete('pendingApprovals',id);renderPendingApprovalsPage();
+}
+window.jcSeen=jcSeen;window.jcDelete=jcDelete;
 function _taPendingCount(){return Object.values(DB.pendingApprovals||{}).filter(r=>r&&r.kind==='teaAdd'&&r.status==='pending').length;}
 function _taCardsHtml(){
   const fmt=iso=>{if(!iso)return '';try{return new Date(iso).toLocaleString('zh-TW',{hour12:false});}catch(e){return iso;}};
@@ -14048,13 +14096,14 @@ window.iaApprove=iaApprove;window.iaReject=iaReject;window.iaDelete=iaDelete;
 function renderPendingApprovalsPage(){
   const tab=document.getElementById('at-approvals');
   if(!tab)return;
-  const all=Object.entries(DB.pendingApprovals||{}).filter(([id,r])=>r&&r.kind!=='disq'&&r.kind!=='instAdd'&&r.kind!=='teaAdd'); // 扣考建議、樂器新增申請、老師自行新增名單另列
+  const all=Object.entries(DB.pendingApprovals||{}).filter(([id,r])=>r&&r.kind!=='disq'&&r.kind!=='instAdd'&&r.kind!=='teaAdd'&&r.kind!=='jsupChange'); // 扣考建議、樂器新增申請、老師自行新增名單另列
   const _dqUi=_dqCardsHtml();
   const pending=all.filter(([id,r])=>r.status==='pending');
   const handled=all.filter(([id,r])=>r.status!=='pending').sort((a,b)=>(b[1].reviewedAt||'').localeCompare(a[1].reviewedAt||''));
   // 更新 tab 標籤上的待審數量
   const _iaUi=_iaCardsHtml();
   const _taUi=_taCardsHtml();
+  const _jcUi=_jcCardsHtml();
   _iaUpdateTabBadge();
   const fmtTime=iso=>{if(!iso)return '';try{const d=new Date(iso);return d.toLocaleString('zh-TW',{hour12:false});}catch(e){return iso;}};
   // 建立分頁內容
@@ -14096,7 +14145,7 @@ function renderPendingApprovalsPage(){
   const handledHTML=handled.length
     ? handled.map(renderRow).join('')
     : '<div class="appr-empty">尚無已處理紀錄</div>';
-  tab.innerHTML=_taUi.html+_iaUi.html+_dqUi.html+`
+  tab.innerHTML=_jcUi.html+_taUi.html+_iaUi.html+_dqUi.html+`
     <div class="card">
       <div class="card-t">📋 分數審核 — 待審核（${pending.length}）</div>
       <p style="font-size:13px;color:var(--muted);margin-bottom:14px;line-height:1.7">超過軟上限的分數會在此列出由您事後審核：<br>• <strong>現場評分</strong>超過該生年級上限（高一 ${DB.config.scoreCaps?.[1]??85} / 高二 ${DB.config.scoreCaps?.[2]??87} / 高三 ${DB.config.scoreCaps?.[3]??89} 分）→ 暫以年級上限計分，待審核。<br>• <strong>平時成績</strong>達 90 分（含）以上 → 分數已生效，列此事後審核。<br>同意 → 採用原分數；不同意 → 自動改為該項上限。<br>另外，所有分數一律不得超過 <strong>${DB.config.hardCap||95}</strong> 分（硬上限，輸入時直接擋下，不會進入審核）。<br><span style="color:var(--orange);font-size:12px">※ 教師與評審不會收到審核結果通知，請在所有評分結束後再統一處理。</span></p>
@@ -14193,6 +14242,66 @@ function fmtRoomDt(r){
 }
 
 // ★ 送出後：渲染已報名的考場確認摘要
+// ════════════════════════════════════════════════
+// ★ 期末考評分報名「鎖定」：接近考試時由管理員鎖定，老師只能檢視自己勾選的考場，無法再修改
+// ════════════════════════════════════════════════
+function _jsupLocked(){return ST.role==='teacher'&&!!DB.config.jurySignupLocked;}
+// 送出／修改前向資料庫再確認一次（老師的畫面可能是鎖定前就開著的舊資料）
+async function _jsupFreshLock(){
+  try{
+    const d=window._FB&&window._FB._get?await window._FB._get('jurySignupConfig/main'):null;
+    if(d&&d.locked!==undefined){DB.config.jurySignupLocked=!!d.locked;return !!d.locked;}
+  }catch(e){}
+  return !!DB.config.jurySignupLocked;
+}
+function _jsupLockNote(){
+  const at=DB.config.jurySignupLockedAt?new Date(DB.config.jurySignupLockedAt).toLocaleString('zh-TW',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):'';
+  return `<div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;padding:12px 16px;background:#fdecea;border:1px solid var(--rust);border-left:4px solid var(--rust);border-radius:var(--r);font-size:13px;line-height:1.7">
+    <span style="font-size:20px">🔒</span><span><strong>期末考評分報名已鎖定</strong>${at?`（${at}）`:''}：目前僅供檢視，無法再修改。如需更動請直接聯絡音樂科辦。</span></div>`;
+}
+function _jsupRenderLockedView(tid){
+  const summaryEl=document.getElementById('jsup-submitted-summary'),formEl=document.getElementById('jsup-form-area');
+  if(!summaryEl||!formEl)return;
+  const existing=DB.jurySignup[tid]||{};
+  const statusEl=document.getElementById('jsup-submit-status');
+  if(statusEl)statusEl.innerHTML='<span style="color:var(--rust)">🔒 已鎖定（僅供檢視）</span>';
+  if(existing._submitted){_renderJsupSubmittedSummary(tid);return;}
+  formEl.style.display='none';summaryEl.style.display='block';
+  summaryEl.innerHTML=_jsupLockNote()+`<div style="padding:16px 18px;background:var(--cream);border:1px solid var(--border);border-radius:var(--r);font-size:13px;line-height:1.9">您目前<strong>尚未送出</strong>期末考評分報名，且報名已鎖定。<br>如您需要參與評分或有任何更動，請直接聯絡音樂科辦。</div>`;
+}
+// ── 老師修改已送出報名 → 通知後台 ──
+function _jsupRoomState(rd){
+  if(!rd||!rd.optId)return '';
+  const opt=(DB.config.jurySignupOptions||[]).find(o=>o.id===rd.optId);
+  let t=opt?opt.label:rd.optId;
+  if(opt&&opt.isAttend&&rd.phone)t+='（手機 '+rd.phone+'）';
+  if(opt&&opt.isSub){const sr=DB.rooms.find(r=>r.id===rd.subRoomId);t+='（代評：'+(rd.subName||'')+' '+(rd.subPhone||'')+(sr?'，代評考場 '+sr.name:'')+'）';}
+  if(rd.optText)t+='（說明：'+rd.optText+'）';
+  return t;
+}
+function _jsupSnapshot(rec){
+  const snap={};
+  DB.rooms.forEach(r=>{const rd=(rec||{})[r.id];if(rd&&rd.optId)snap[r.id]={optId:rd.optId,phone:rd.phone||'',subName:rd.subName||'',subPhone:rd.subPhone||'',subRoomId:rd.subRoomId||'',optText:rd.optText||''};});
+  snap._globalNote=(rec&&rec._globalNote)||'';
+  return snap;
+}
+function _jsupDiff(prev,cur){
+  const out=[];
+  DB.rooms.forEach(r=>{
+    const a=_jsupRoomState(prev&&prev[r.id]),b=_jsupRoomState(cur&&cur[r.id]);
+    if(a!==b)out.push({room:r.name,from:a||'（未選）',to:b||'（未選）'});
+  });
+  if(((prev&&prev._globalNote)||'')!==((cur&&cur._globalNote)||''))out.push({room:'補充說明',from:(prev&&prev._globalNote)||'（空）',to:(cur&&cur._globalNote)||'（空）'});
+  return out;
+}
+function _jsupNotifyChange(tid,changes){
+  const me=DB.users.find(u=>u.id===tid)||ST.user||{};
+  const id='jc_'+tid+'_'+Date.now();
+  const rec={kind:'jsupChange',tid,teacherName:me.name||ST.user?.name||'',changes,status:'pending',submittedAt:new Date().toISOString(),reviewedAt:'',reviewedByName:''};
+  if(!DB.pendingApprovals)DB.pendingApprovals={};
+  DB.pendingApprovals[id]=rec;
+  try{fbSet('pendingApprovals',id,rec);}catch(e){console.warn('[jsupChange] 通知寫入失敗',e);}
+}
 function _renderJsupSubmittedSummary(tid){
   const summaryEl=document.getElementById('jsup-submitted-summary');
   const formEl=document.getElementById('jsup-form-area');
@@ -14278,7 +14387,7 @@ function _renderJsupSubmittedSummary(tid){
       </div>`
     :'';
 
-  summaryEl.innerHTML=`
+  summaryEl.innerHTML=(_jsupLocked()?_jsupLockNote():'')+`
     <div style="background:#f0faf2;border:2px solid var(--sage);border-radius:var(--r);padding:18px 20px;margin-bottom:14px">
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:16px;flex-wrap:wrap">
         <span style="font-size:22px">✅</span>
@@ -14286,15 +14395,15 @@ function _renderJsupSubmittedSummary(tid){
           <div style="font-family:'DM Mono',monospace;font-size:11px;font-weight:700;color:var(--sage);letter-spacing:1px">報名已確認送出</div>
           ${submittedAt?`<div style="font-family:'DM Mono',monospace;font-size:9px;color:var(--muted);margin-top:2px">送出時間：${submittedAt}</div>`:''}
         </div>
-        <button class="btn btn-s btn-sm" style="margin-left:auto" onclick="_jsupReopenForm()">✏ 修改報名內容</button>
+        ${_jsupLocked()?'<span style="margin-left:auto;font-family:\'DM Mono\',monospace;font-size:10px;color:var(--rust)">🔒 已鎖定，僅供檢視</span>':'<button class="btn btn-s btn-sm" style="margin-left:auto" onclick="_jsupReopenForm()">✏ 修改報名內容</button>'}
       </div>
       <div style="font-family:'DM Mono',monospace;font-size:9px;letter-spacing:2px;color:var(--sage);margin-bottom:10px">
-        您已報名的考場：<strong style="font-size:13px;color:var(--gold)">${selectedRooms.length}</strong> / 共 ${DB.rooms.length} 個考場
+        您已報名的考場：<strong style="font-size:13px;color:var(--gold)">${selectedRooms.length}</strong>${_jsupLocked()?' 個':' / 共 '+DB.rooms.length+' 個考場'}
       </div>
       <div style="display:flex;flex-direction:column;gap:10px">
         ${roomCards||'<div style="font-size:13px;color:var(--muted)">尚無勾選任何考場</div>'}
       </div>
-      ${skippedHtml}
+      ${_jsupLocked()?'':skippedHtml}
       ${globalNoteHtml}
     </div>`;
 }
@@ -14316,6 +14425,7 @@ function _jsupEditBanner(show){
 }
 function _jsupReopenForm(){
   const tid=ST.user?.id;if(!tid)return;
+  if(_jsupLocked()){showToast('報名已由管理員鎖定，無法修改','err');renderJurySignupPage();return;}
   // 備份已送出的內容，取消修改時還原
   try{window._jsupBackup=JSON.parse(JSON.stringify(DB.jurySignup[tid]||{}));}catch(e){window._jsupBackup=null;}
   window._jsupEditing=true;
@@ -14380,6 +14490,9 @@ function renderJurySignupPage(forceForm){
   const tid=ST.user?.id;
   const existing=DB.jurySignup[tid]||{};
   const opts=DB.config.jurySignupOptions||[];
+
+  // ★ 後台已鎖定：只顯示老師自己勾選的考場資訊（唯讀）
+  if(_jsupLocked()){_jsupRenderLockedView(tid);return;}
 
   // ★ 已送出時顯示確認摘要，隱藏填報區（forceForm＝老師按「修改報名內容」：要把填報區內容完整畫出來）
   if(forceForm){
@@ -14524,6 +14637,7 @@ window.renderJurySignupPage=renderJurySignupPage;
 
 // 點選選項按鈕
 function jsupPickOpt(roomId,optId){
+  if(_jsupLocked()){showToast('報名已由管理員鎖定，無法修改','err');return;}
   const opts=DB.config.jurySignupOptions||[];
   const opt=opts.find(o=>o.id===optId);
   if(!opt)return;
@@ -14620,13 +14734,14 @@ function jsupCollectRoom(roomId){
   const optId=cur.optId||'';
   const opt=opts.find(o=>o.id===optId);
   const d={optId};
-  if(opt?.isAttend) d.phone=document.getElementById(`jsup-phone-${roomId}`)?.value||'';
+  const gv=(id,fb)=>{const el=document.getElementById(id);return el?(el.value||''):(fb||'');}; // 畫面上沒有這個欄位（考場未顯示）就保留原值，避免被清空
+  if(opt?.isAttend) d.phone=gv(`jsup-phone-${roomId}`,cur.phone);
   if(opt?.isSub){
-    d.subName=document.getElementById(`jsup-subname-${roomId}`)?.value||'';
-    d.subPhone=document.getElementById(`jsup-subphone-${roomId}`)?.value||'';
-    d.subRoomId=document.getElementById(`jsup-subroom-${roomId}`)?.value||'';
+    d.subName=gv(`jsup-subname-${roomId}`,cur.subName);
+    d.subPhone=gv(`jsup-subphone-${roomId}`,cur.subPhone);
+    d.subRoomId=gv(`jsup-subroom-${roomId}`,cur.subRoomId);
   }
-  if(opt?.hasText) d.optText=document.getElementById(`jsup-opttext-${roomId}`)?.value||'';
+  if(opt?.hasText) d.optText=gv(`jsup-opttext-${roomId}`,cur.optText);
   return d;
 }
 
@@ -14645,6 +14760,7 @@ window.jsupDraftSave=jsupDraftSave;
 
 // 暫時儲存（手動）
 function saveJurySignupDraft(){
+  if(_jsupLocked()){showToast('報名已由管理員鎖定，無法修改','err');renderJurySignupPage();return;}
   // ★ 修正 #E2：防重複
   if(window._savingJsupDraft)return;
   window._savingJsupDraft=true;
@@ -14667,8 +14783,20 @@ function submitJurySignup(){
   if(window._submittingJurySignup)return;
   window._submittingJurySignup=true;
   setTimeout(()=>{window._submittingJurySignup=false;},3000);
+  if(!ST.user?.id){window._submittingJurySignup=false;return;}
+  // ★ 送出前再向資料庫確認一次是否已被後台鎖定（老師的畫面可能是鎖定前開著的）
+  _jsupFreshLock().then(locked=>{
+    if(locked){window._submittingJurySignup=false;showToast('報名已由管理員鎖定，無法再送出或修改','err');renderJurySignupPage();return;}
+    _submitJurySignupCore();
+  });
+}
+function _submitJurySignupCore(){
   const tid=ST.user?.id;if(!tid)return;
-  jsupDraftSave();
+  // ★ 立刻收集畫面上的最新輸入（原本 jsupDraftSave 有 300ms 延遲，剛輸入完馬上送出可能漏資料）
+  if(typeof _jsupDebounce!=='undefined'&&_jsupDebounce){clearTimeout(_jsupDebounce);_jsupDebounce=null;}
+  if(!DB.jurySignup[tid])DB.jurySignup[tid]={};
+  DB.rooms.forEach(r=>{DB.jurySignup[tid][r.id]=jsupCollectRoom(r.id);});
+  DB.jurySignup[tid]._globalNote=document.getElementById('jsup-global-note')?.value||'';
   const opts=DB.config.jurySignupOptions||[];
   const errors=[];
   // ★ Bug4 修正：只需至少勾選一場，未選的考場允許跳過，不強制每場都需選擇
@@ -14687,25 +14815,53 @@ function submitJurySignup(){
   });
   if(!hasAtLeastOne){window._submittingJurySignup=false;showToast('請至少選擇一個考場的出席狀態','err');return;}
   if(errors.length){window._submittingJurySignup=false;showToast(errors[0],'err');return;}
+  // ★ 與「上一次送出的版本」比對：有更動就通知後台（之前沒有送出過＝第一次送出，不算更動）
+  const _prevSnap=DB.jurySignup[tid]._lastSubmitted||((window._jsupBackup&&window._jsupBackup._submitted)?_jsupSnapshot(window._jsupBackup):null);
+  const _curSnap=_jsupSnapshot(DB.jurySignup[tid]);
+  const _changes=_prevSnap?_jsupDiff(_prevSnap,_curSnap):[];
   DB.jurySignup[tid]._submitted=true;
   DB.jurySignup[tid]._draft=false;
   DB.jurySignup[tid]._submittedAt=new Date().toISOString();
   DB.jurySignup[tid]._teacherName=ST.user?.name||'';
+  DB.jurySignup[tid]._lastSubmitted=_curSnap;
   fbSet('jurySignup',tid,DB.jurySignup[tid]);
+  if(_changes.length)_jsupNotifyChange(tid,_changes);
   const statusEl=document.getElementById('jsup-submit-status');
   if(statusEl)statusEl.innerHTML=`<span style="color:var(--sage)">✓ 已送出 ${new Date().toLocaleString('zh-TW',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})}</span>`;
   // ★ 顯示已送出確認摘要
   window._jsupEditing=false;window._jsupBackup=null;_jsupEditBanner(false);
   _renderJsupSubmittedSummary(tid);
-  showToast('報名已送出 ✓','ok');
+  showToast(_changes.length?'報名已更新並通知科辦 ✓':'報名已送出 ✓','ok');
 }
-window.submitJurySignup=submitJurySignup;
+window.submitJurySignup=submitJurySignup;window._submitJurySignupCore=_submitJurySignupCore;
 
 // ════════════════════════════════════════════════
 // JURY SIGNUP — ADMIN SIDE
 // ════════════════════════════════════════════════
 
+function _jsupRenderLockCard(){
+  const st=document.getElementById('jsup-lock-status'),btn=document.getElementById('jsup-lock-btn');
+  const locked=!!DB.config.jurySignupLocked;
+  if(st){
+    const at=DB.config.jurySignupLockedAt?new Date(DB.config.jurySignupLockedAt).toLocaleString('zh-TW',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):'';
+    st.innerHTML=locked?`<span style="color:var(--rust);font-weight:700">🔒 已鎖定</span>${at?`<span style="color:var(--muted)">（${at}${DB.config.jurySignupLockedBy?' by '+escHtml(DB.config.jurySignupLockedBy):''}）</span>`:''}`:'<span style="color:var(--sage);font-weight:700">🔓 開放中（老師可修改）</span>';
+  }
+  if(btn){btn.textContent=locked?'🔓 解除鎖定':'🔒 鎖定報名';btn.className='btn '+(locked?'btn-s':'btn-d');}
+}
+function toggleJsupLock(){
+  const lock=!DB.config.jurySignupLocked;
+  const msg=lock?'確定要鎖定「期末考評分報名」嗎？\n\n鎖定後，所有老師只能檢視自己已勾選的考場資訊，無法再修改或送出。\n（您仍可在下方總覽查看與調整）':'確定要解除鎖定嗎？\n\n解除後，老師可以再次修改報名；老師若有更動，後台會收到通知。';
+  if(!confirm(msg))return;
+  DB.config.jurySignupLocked=lock;
+  DB.config.jurySignupLockedAt=lock?new Date().toISOString():'';
+  DB.config.jurySignupLockedBy=lock?(ST.user?.name||'管理員'):'';
+  fbSet('jurySignupConfig','main',{note:DB.config.jurySignupNote||'',options:DB.config.jurySignupOptions||[],locked:lock,lockedAt:DB.config.jurySignupLockedAt,lockedBy:DB.config.jurySignupLockedBy});
+  _jsupRenderLockCard();
+  showToast(lock?'已鎖定，老師端變為唯讀 🔒':'已解除鎖定 🔓','ok');
+}
+window.toggleJsupLock=toggleJsupLock;window._jsupRenderLockCard=_jsupRenderLockCard;
 function renderJsupAdminPanel(){
+  _jsupRenderLockCard();
   const inp=document.getElementById('jsup-note-inp');
   if(inp)inp.value=DB.config.jurySignupNote||'';
   renderJsupOptsList();
@@ -15110,7 +15266,7 @@ Object.keys(_fnMap).forEach(function(name){ window[name] = _fnMap[name]; });
 
 // ★ 版本標記：畫面右下角顯示小字，方便確認瀏覽器載入的是不是最新的 app.js（若還是舊版會顯示不同或沒有）
 (function(){
-  const V='2026-12-11-c';window.APP_VERSION=V;
+  const V='2026-12-11-d';window.APP_VERSION=V;
   try{
     const el=document.createElement('div');
     el.id='app-version-tag';el.textContent='程式版本 '+V;
