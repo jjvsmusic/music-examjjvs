@@ -44,7 +44,7 @@
 // Service Worker 已停用（sw.js 不存在時不報錯）
 // if('serviceWorker' in navigator){ ... }
 </script>
-<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/style.css?v=2026-12-11-a">
 <script src="js/firebase.js?v=2026-12-08-s"></script>
 </head>
 <body>
@@ -334,9 +334,9 @@
       <div class="card" id="rep-done-card" style="display:none;border-color:var(--sage)">
         <div class="card-t" style="color:var(--sage);display:flex;align-items:center;justify-content:space-between">
           <span>✓ 已完成填報</span>
-          <button class="btn btn-s btn-sm" onclick="editRep()">重新填寫</button>
+          <button class="btn btn-o" style="font-size:12px;padding:9px 18px;letter-spacing:1px" onclick="editRep()">✎ 修改曲目</button>
         </div>
-        <p style="font-family:'DM Mono',monospace;font-size:10px;color:var(--muted);margin-bottom:16px;letter-spacing:1px">您已完成曲目填報。如需修改請聯絡管理員，或在開放期間點「重新填寫」。</p>
+        <p style="font-family:'DM Mono',monospace;font-size:10px;color:var(--muted);margin-bottom:16px;letter-spacing:1px">您已完成曲目填報。要修改或新增曲目，請按右上方「✎ 修改曲目」（開放期間內皆可修改）；超過開放期間請聯絡管理員。</p>
         <!-- ★ 管理員設定的確認訊息 -->
         <div id="rep-confirm-msg" style="display:none;margin-bottom:16px;padding:14px 16px;background:#fff8e6;border:1px solid var(--gold);border-radius:var(--r);border-left:4px solid var(--gold)">
           <div style="font-family:'DM Mono',monospace;font-size:8px;letter-spacing:2px;color:var(--gold);margin-bottom:6px">注意事項</div>
@@ -345,6 +345,10 @@
         <div id="rep-done-info"></div>
       </div>
       <div id="rep-form-area">
+        <div id="rep-edit-banner" style="display:none;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px;padding:12px 16px;background:#fff8e6;border:1px solid var(--gold);border-left:4px solid var(--gold);border-radius:var(--r);font-size:13px;line-height:1.7">
+          <span>✎ <strong>您正在修改已送出的曲目</strong>：原本填寫的內容都已帶入，只要改需要改的地方，不會被清空。改完請按下方「下一步：核對資料」，再按「確認送出」。</span>
+          <button type="button" class="btn btn-s btn-sm" onclick="cancelEditRep()">取消修改</button>
+        </div>
         <div class="hint-box" id="rep-hint">💡 示範寫法：作曲家 → Mozart, W.A. ／ 曲目 → Concerto in D major, K. 314, 1st mvt.</div>
         <!-- ① Major -->
         <div class="reg-section">
@@ -1585,6 +1589,6 @@
     <button class="bs-exit" onclick="exitBigScreen()">離開大螢幕</button>
   </div>
 </div>
-<script src="js/app.js?v=2026-12-10-f"></script>
+<script src="js/app.js?v=2026-12-11-b"></script>
 </body>
 </html>
