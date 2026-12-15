@@ -7007,13 +7007,20 @@ window.schRoomInstToggle=schRoomInstToggle;
 // ════════════════════════════════════════════════
 // DISQUALIFIED LIST
 // ════════════════════════════════════════════════
+// ★ 修正：entryKey 格式是「學生ID_修別」，但 CSV 匯入的學生ID本身含底線（例如 s1765000000_3），
+//   原本用 split('_') 會切錯，造成扣考名單顯示「(已刪除)」、沒有姓名／樂器。改用「最後一個底線」切割。
+function _dqSplit(k){
+  const key=String(k||'');const i=key.lastIndexOf('_');
+  return i<0?{sid:key,type:''}:{sid:key.slice(0,i),type:key.slice(i+1)};
+}
+window._dqSplit=_dqSplit;
 function renderDisqList(){
   const el=document.getElementById('disq-list');if(!el)return;
   const keys=Object.keys(DB.disqualified);
   if(!keys.length){el.innerHTML='<p style="font-family:\'DM Mono\',monospace;font-size:11px;color:var(--muted);padding:6px 0">目前無扣考名單</p>';return;}
   const rows=keys.map(k=>{
     const dq=DB.disqualified[k];
-    const [sid,type]=k.split('_');
+    const {sid,type}=_dqSplit(k);
     const stu=DB.users.find(u=>u.id===sid);
     const name=stu?stu.name:'(已刪除)';
     const cls=stu?stu.class:'';
@@ -7087,7 +7094,7 @@ function importDisqCSV(){
         if(stu.major)types.push('major');
         if(stu.minor)types.push('minor');
         if(stu.elective)types.push('elective');
-        types.forEach(t=>{DB.disqualified[stu.id+'_'+t]={reason,note:note||''};});
+        types.forEach(t=>{const ek=stu.id+'_'+t;DB.disqualified[ek]={reason,note:note||''};fbSet('disqualified',ek,{reason,note:note||''});}); // ★ 原本只改本機、沒寫入資料庫，重新整理就消失
         count++;
       });
       renderDisqList();renderSchedule();
@@ -7105,7 +7112,7 @@ function exportDisqCSV(){
   if(!keys.length){showToast('目前無扣考名單','err');return;}
   const data=keys.map(k=>{
     const dq=DB.disqualified[k];
-    const [sid,type]=k.split('_');
+    const {sid,type}=_dqSplit(k);
     const stu=DB.users.find(u=>u.id===sid);
     return {'帳號':stu?.account||sid,'姓名':stu?.name||'','班級':stu?.class||'','樂器':stu?iname(stu[type]):'','類別':typeName(type),'扣考原因':dq.reason,'備註':dq.note||''};
   });
@@ -13617,7 +13624,7 @@ function _getApprovalDesc(rec){
       detail:`修別：${typeName(rec.scoreType)}`+(s&&s[rec.scoreType]?`（${iname(s[rec.scoreType])}）`:''),
     };
   } else {
-    const sid=rec.entryKey?rec.entryKey.split('_')[0]:'';
+    const sid=rec.entryKey?_dqSplit(rec.entryKey).sid:'';
     const s=DB.users.find(u=>u.id===sid);
     const stuName=s?`${s.name}（${s.class}·座${s.seat}）`:sid;
     const room=DB.rooms.find(r=>r.id===rec.roomId);
@@ -15410,7 +15417,7 @@ Object.keys(_fnMap).forEach(function(name){ window[name] = _fnMap[name]; });
 
 // ★ 版本標記：畫面右下角顯示小字，方便確認瀏覽器載入的是不是最新的 app.js（若還是舊版會顯示不同或沒有）
 (function(){
-  const V='2026-12-15-a';window.APP_VERSION=V;
+  const V='2026-12-15-b';window.APP_VERSION=V;
   try{
     const el=document.createElement('div');
     el.id='app-version-tag';el.textContent='程式版本 '+V;
