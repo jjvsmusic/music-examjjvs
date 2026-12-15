@@ -1002,6 +1002,7 @@
         <div class="tab" onclick="swAdminTab('access',this)">分頁權限</div>
         <div class="tab" onclick="swAdminTab('content',this)">內容設定</div>
         <div class="tab" onclick="swAdminTab('jurysignup',this)">📋 評分報名設定</div>
+        <div class="tab" id="admin-tab-teaprog" onclick="swAdminTab('teaprog',this)">📊 教師評量進度</div>
         <div class="tab" id="admin-tab-approvals" onclick="swAdminTab('approvals',this)">📋 分數審核</div>
         <div class="tab" onclick="swAdminTab('danger',this)" style="color:var(--rust)">⚠ 資料清除</div>
       </div>
@@ -1438,6 +1439,7 @@
 
       <!-- Approvals Tab (90分以上審核) -->
       <div class="tc" id="at-approvals"></div>
+      <div class="tc" id="at-teaprog"></div>
 
       <!-- Danger Tab -->
       <div class="tc" id="at-danger">
@@ -1601,6 +1603,6 @@
     <button class="bs-exit" onclick="exitBigScreen()">離開大螢幕</button>
   </div>
 </div>
-<script src="js/app.js?v=2026-12-11-d"></script>
+<script src="js/app.js?v=2026-12-15-a"></script>
 </body>
 </html>
