@@ -3878,7 +3878,7 @@ function exportTeaOverviewCSV(allClasses){
     const tc=DB.teacherComments[s.id]||{};
     ['major','minor','elective'].filter(k=>s[k]).forEach(k=>{
       const t=tc[k]||{};
-      rows.push({'班級':s.class,'座號':s.seat,'姓名':s.name,'修別':typeName(k),'樂器':iname(s[k]),'平時成績':t.score||'','評語':t.comment||''});
+      rows.push({'班級':s.class,'座號':s.seat,'姓名':s.name,'修別':typeName(k),'樂器':iname(s[k]),'平時成績':(t.score??''),'評語':t.comment||''});
     });
   });
   const fname=cf?(cf+'評量總覽'):'全班評量總覽';
@@ -13916,6 +13916,149 @@ function _taBackfill(){
   });
 }
 // ════════════════════════════════════════════════
+// ★ 管理員：教師評量進度（每位老師的平時成績／評語填寫狀況）
+//   判斷方式與老師自己的畫面完全相同（含老師自行新增的學生、分數 0 算已填），並列出沒有分配給任何老師的學生。
+// ════════════════════════════════════════════════
+let _tpFilter='all';
+function _tpCompute(){
+  const teachers=DB.users.filter(u=>u.role==='teacher').sort((a,b)=>String(a.name).localeCompare(String(b.name),'zh-Hant'));
+  const old={role:ST.role,user:ST.user,all:ST._teaViewAll};
+  const out=[];
+  try{
+    teachers.forEach(t=>{
+      // 暫時以該老師身分套用「我的學生／我負責的修別」規則，確保與老師畫面一致
+      ST.role='teacher';ST.user=t;ST._teaViewAll=false;
+      const ids=_teaMyStudentIds(t.id);
+      const stus=ids.map(id=>DB.users.find(u=>u.id===id&&u.role==='student')).filter(Boolean)
+        .sort((a,b)=>(DB.classes.indexOf(a.class)-DB.classes.indexOf(b.class))||(a.seat-b.seat));
+      const items=[];
+      stus.forEach(s=>{
+        _teaVisibleTypes(s).forEach(k=>{
+          const rec=(DB.teacherComments[s.id]||{})[k]||{};
+          const has=_teaHasScore(s.id,k);
+          items.push({s,k,has,score:rec.score,comment:String(rec.comment||'').trim(),by:rec.teacherName||''});
+        });
+      });
+      const total=items.length,done=items.filter(i=>i.has).length;
+      const stuDone=stus.filter(s=>items.some(i=>i.s.id===s.id&&i.has)).length;
+      const noComment=items.filter(i=>i.has&&!i.comment).length;
+      const status=!total?'empty':(done===total?'done':(done===0?'none':'part'));
+      out.push({t,stus,items,total,done,stuDone,noComment,status});
+    });
+  }finally{ST.role=old.role;ST.user=old.user;ST._teaViewAll=old.all;}
+  return out;
+}
+function _tpUnassigned(){
+  const assigned=new Set();
+  DB.users.filter(u=>u.role==='teacher').forEach(t=>{
+    const own=[...(DB.teacherStudents[t.id]||[]),...Object.keys(_selfStudentsOf(t.id))];
+    own.forEach(id=>assigned.add(id));
+  });
+  return DB.users.filter(u=>u.role==='student'&&(u.major||u.minor||u.elective)&&!assigned.has(u.id))
+    .sort((a,b)=>(DB.classes.indexOf(a.class)-DB.classes.indexOf(b.class))||(a.seat-b.seat));
+}
+function renderTeaProgressPage(){
+  const tab=document.getElementById('at-teaprog');if(!tab)return;
+  const data=_tpCompute();
+  const un=_tpUnassigned();
+  const cnt={done:0,part:0,none:0,empty:0};data.forEach(d=>cnt[d.status]++);
+  const SB={
+    done:'<span class="badge b-elective">✓ 已完成</span>',
+    part:'<span class="badge" style="background:#fff3cd;color:#856404">進行中</span>',
+    none:'<span class="badge b-absent">未開始</span>',
+    empty:'<span class="badge" style="background:var(--cream);color:var(--muted)">名單為空</span>'
+  };
+  const shown=data.filter(d=>_tpFilter==='all'||d.status!=='done');
+  const tn={major:'主修',minor:'副修',elective:'選修'};
+  const card=d=>{
+    const pct=d.total?Math.round(d.done*100/d.total):0;
+    const spec=(d.t.specialtyInsts||[]).map(id=>iname(id)).filter(Boolean).join('、');
+    const rows=d.items.map(i=>{
+      const sc=i.has?`<strong style="font-size:14px">${escHtml(String(i.score))}</strong>`:'<span style="color:var(--rust);font-weight:700">未填</span>';
+      const cm=i.comment?`<span title="${escHtml(i.comment)}">${escHtml(i.comment.length>36?i.comment.slice(0,36)+'…':i.comment)}</span>`:(i.has?'<span style="color:#b8860b;font-weight:700">缺評語</span>':'<span style="color:var(--muted)">—</span>');
+      const other=(i.by&&i.by!==d.t.name)?`<div style="font-size:10px;color:var(--muted)">評量者：${escHtml(i.by)}</div>`:'';
+      return `<tr><td>${escHtml(i.s.class||'')}・${escHtml(String(i.s.seat||''))}</td><td><strong>${escHtml(i.s.name)}</strong></td><td>${tn[i.k]} ${escHtml(iname(i.s[i.k])||'')}</td><td style="text-align:center">${sc}</td><td>${cm}${other}</td></tr>`;
+    }).join('');
+    return `<details style="border:1px solid var(--border);border-left:4px solid ${d.status==='done'?'var(--sage)':d.status==='none'?'var(--rust)':d.status==='empty'?'var(--border)':'var(--gold)'};border-radius:var(--r);margin-bottom:8px;background:var(--white)">
+      <summary style="cursor:pointer;padding:12px 16px;display:flex;align-items:center;gap:14px;flex-wrap:wrap;list-style:none">
+        <strong style="font-size:15px;min-width:64px">${escHtml(d.t.name)}</strong>
+        <span style="font-size:11px;color:var(--muted);min-width:90px">${escHtml(spec)||'—'}</span>
+        <span style="font-size:12px;min-width:92px">學生 <strong>${d.stuDone}</strong> / ${d.stus.length}</span>
+        <span style="font-size:12px;min-width:92px">修別 <strong>${d.done}</strong> / ${d.total}</span>
+        <span style="flex:1;min-width:110px;max-width:220px;height:8px;background:var(--cream);border-radius:4px;overflow:hidden"><span style="display:block;height:100%;width:${pct}%;background:${d.status==='done'?'var(--sage)':'var(--gold)'}"></span></span>
+        <span style="font-size:11px;min-width:34px;color:var(--muted)">${pct}%</span>
+        ${SB[d.status]}
+        ${d.noComment?`<span class="badge" style="background:#fff3cd;color:#b8860b">缺評語 ${d.noComment}</span>`:''}
+        <span style="margin-left:auto;font-size:11px;color:var(--muted)">▾ 明細</span>
+      </summary>
+      <div style="padding:4px 16px 14px;overflow-x:auto">
+        ${d.items.length?`<table class="tbl" style="width:100%"><thead><tr><th>班級・座號</th><th>姓名</th><th>修別・樂器</th><th style="text-align:center">平時成績</th><th>評語</th></tr></thead><tbody>${rows}</tbody></table>`
+          :'<div style="padding:12px;color:var(--muted);font-size:13px">這位老師目前沒有任何指導學生（可能是後台漏設，請到「人員管理 → 教師名單 → 指導的學生」確認）。</div>'}
+      </div>
+    </details>`;
+  };
+  tab.innerHTML=`
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-t">📊 教師評量進度</div>
+      <p style="font-size:13px;color:var(--muted);margin-bottom:12px;line-height:1.7">每位老師「平時成績與評語」的填寫狀況。判斷方式與老師自己的畫面相同（含老師自行新增的學生；0 分算已填）。點老師那一列可展開每位學生的分數與評語。</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+        <span class="badge b-elective">✓ 已完成 ${cnt.done}</span>
+        <span class="badge" style="background:#fff3cd;color:#856404">進行中 ${cnt.part}</span>
+        <span class="badge b-absent">未開始 ${cnt.none}</span>
+        ${cnt.empty?`<span class="badge" style="background:var(--cream);color:var(--muted)">名單為空 ${cnt.empty}</span>`:''}
+        <span style="font-size:12px;color:var(--muted);align-self:center">共 ${data.length} 位老師</span>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <select id="tp-filter" onchange="_tpSetFilter(this.value)" style="padding:7px 12px;border:1px solid var(--border);background:var(--paper);border-radius:var(--r);font-size:13px">
+          <option value="all" ${_tpFilter==='all'?'selected':''}>顯示全部老師</option>
+          <option value="incomplete" ${_tpFilter==='incomplete'?'selected':''}>只顯示尚未完成的老師</option>
+        </select>
+        <button class="btn btn-s btn-sm" onclick="tpRefresh()">🔄 重新載入最新資料</button>
+        <button class="btn btn-s btn-sm" onclick="tpExportCSV()">⬇ 匯出 CSV</button>
+        <button class="btn btn-s btn-sm" onclick="tpCopyPending()">📋 複製未完成老師名單</button>
+      </div>
+    </div>
+    ${shown.length?shown.map(card).join(''):'<div class="card" style="text-align:center;color:var(--muted);padding:26px">🎉 所有老師都已完成平時評量</div>'}
+    ${un.length?`<div class="card" style="margin-top:16px;border-left:4px solid var(--rust)">
+      <div class="card-t">⚠ 沒有分配給任何老師的學生（${un.length} 位）</div>
+      <p style="font-size:12px;color:var(--muted);margin-bottom:8px;line-height:1.7">這些學生不在任何老師的指導名單內，<strong>沒有人會幫他們打平時成績</strong>。請到「人員管理 → 教師名單 → 指導的學生」補上。</p>
+      <div style="font-size:13px;line-height:2">${un.map(u=>`<span style="display:inline-block;margin:0 10px 0 0">${escHtml(u.class||'')}・${escHtml(String(u.seat||''))} <strong>${escHtml(u.name)}</strong></span>`).join('')}</div>
+    </div>`:''}`;
+}
+function _tpSetFilter(v){_tpFilter=v;renderTeaProgressPage();}
+async function tpRefresh(){
+  if(!window._FB||!window._FB._list){showToast('無法重新載入','err');return;}
+  showToast('重新載入中…','');
+  try{
+    const [tc,ts,us]=await Promise.all([window._FB._list('teacherComments'),window._FB._list('teacherStudents'),window._FB._list('users')]);
+    const c={};tc.forEach(d=>{const {id,_updatedAt,...rest}=d;c[id]=rest;});DB.teacherComments=c;
+    ts.forEach(d=>{if(d.id)DB.teacherStudents[d.id]=(d.list||d.students||[]);});
+    us.forEach(d=>{const u=DB.users.find(x=>x.id===d.id);if(u&&u.role==='teacher')u.selfStudents=d.selfStudents||{};});
+    renderTeaProgressPage();
+    showToast('已更新為最新資料 ✓','ok');
+  }catch(e){console.warn(e);showToast('重新載入失敗，請檢查網路','err');}
+}
+function tpExportCSV(){
+  const rows=[];
+  _tpCompute().forEach(d=>{
+    if(!d.items.length){rows.push({'老師':d.t.name,'班級':'','座號':'','姓名':'','修別':'','樂器':'','平時成績':'','評語':'','狀態':'名單為空'});return;}
+    d.items.forEach(i=>rows.push({'老師':d.t.name,'班級':i.s.class||'','座號':i.s.seat||'','姓名':i.s.name,'修別':typeName(i.k),'樂器':iname(i.s[i.k])||'',
+      '平時成績':i.has?i.score:'','評語':i.comment,'狀態':!i.has?'未評量':(i.comment?'已評量':'缺評語')}));
+  });
+  _tpUnassigned().forEach(u=>rows.push({'老師':'（未分配）','班級':u.class||'','座號':u.seat||'','姓名':u.name,'修別':'','樂器':'','平時成績':'','評語':'','狀態':'未分配老師'}));
+  exportCSV(rows,'教師評量進度');
+}
+function tpCopyPending(){
+  const list=_tpCompute().filter(d=>d.status!=='done'&&d.status!=='empty').map(d=>`${d.t.name}（${d.done}/${d.total}）`);
+  const un=_tpUnassigned().length;
+  let txt=list.length?'尚未完成平時評量的老師：'+list.join('、'):'所有老師都已完成平時評量';
+  if(un)txt+='\n另有 '+un+' 位學生未分配給任何老師。';
+  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(txt).then(()=>showToast('已複製 ✓','ok'),()=>prompt('請複製以下文字：',txt));}
+  else prompt('請複製以下文字：',txt);
+}
+window.renderTeaProgressPage=renderTeaProgressPage;window._tpSetFilter=_tpSetFilter;window.tpRefresh=tpRefresh;window.tpExportCSV=tpExportCSV;window.tpCopyPending=tpCopyPending;
+
+// ════════════════════════════════════════════════
 // ★ 管理員：老師修改「期末考評分報名」的通知
 // ════════════════════════════════════════════════
 function _jcPendingCount(){return Object.values(DB.pendingApprovals||{}).filter(r=>r&&r.kind==='jsupChange'&&r.status==='pending').length;}
@@ -15179,6 +15322,7 @@ function swAdminTab(key,el){
   el.classList.add('on');document.getElementById('at-'+key)?.classList.add('on');
   if(key==='jurysignup')renderJsupAdminPanel();
   if(key==='approvals')renderPendingApprovalsPage(); // ★ 90分審核頁
+  if(key==='teaprog')renderTeaProgressPage(); // ★ 教師評量進度
   // ★ 切換到內容設定 tab 時初始化富文字編輯器
   if(key==='content'){setTimeout(erInitAdminEditors,50);setTimeout(aprRender,80);}
 }
@@ -15266,7 +15410,7 @@ Object.keys(_fnMap).forEach(function(name){ window[name] = _fnMap[name]; });
 
 // ★ 版本標記：畫面右下角顯示小字，方便確認瀏覽器載入的是不是最新的 app.js（若還是舊版會顯示不同或沒有）
 (function(){
-  const V='2026-12-11-d';window.APP_VERSION=V;
+  const V='2026-12-15-a';window.APP_VERSION=V;
   try{
     const el=document.createElement('div');
     el.id='app-version-tag';el.textContent='程式版本 '+V;
