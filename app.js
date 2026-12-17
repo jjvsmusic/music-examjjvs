@@ -15301,7 +15301,7 @@ function renderJsupAdminTable(){
         if(!rd.optId){roomStats[r.id].none.push(t.name);return;}
         const opt=opts.find(o=>o.id===rd.optId);
         if(opt?.isAttend) roomStats[r.id].attend.push(t.name);
-        else if(opt?.isSub) roomStats[r.id].sub.push(t.name);
+        else if(opt?.isSub) roomStats[r.id].sub.push(t.name+'（代評：'+(rd.subName||'未填')+'）'); // ★ 原教師後面括弧標註代評老師姓名
         else roomStats[r.id].other.push(t.name);
       });
     });
@@ -15418,7 +15418,7 @@ function renderJsupAdminTable(){
 
     rows.push(`<tr>
       <td style="position:sticky;left:0;background:var(--white);z-index:1;box-shadow:2px 0 4px -2px rgba(0,0,0,.06)">
-        <strong>${t.name}</strong>
+        <strong>${t.name}</strong>${(()=>{const sn=[...new Set(shownRooms.map(r=>{const d=su[r.id]||{};const o=opts.find(x=>x.id===d.optId);return o&&o.isSub?(d.subName||'未填'):'';}).filter(Boolean))];return sn.length?`<span style="color:var(--rust);font-size:12px">（代評：${sn.join('、')}）</span>`:'';})()}
         ${submitted?'<div style="font-family:\'DM Mono\',monospace;font-size:7px;color:var(--sage);border:1px solid var(--sage);border-radius:10px;padding:1px 5px;display:inline-block;margin-top:2px">✓送出</div>':''}
       </td>
       <td style="text-align:center;font-family:DM Mono,monospace;font-size:12px">${stuCount}</td>
@@ -15603,7 +15603,7 @@ Object.keys(_fnMap).forEach(function(name){ window[name] = _fnMap[name]; });
 
 // ★ 版本標記：畫面右下角顯示小字，方便確認瀏覽器載入的是不是最新的 app.js（若還是舊版會顯示不同或沒有）
 (function(){
-  const V='2026-12-16-b';window.APP_VERSION=V;
+  const V='2026-12-16-c';window.APP_VERSION=V;
   try{
     const el=document.createElement('div');
     el.id='app-version-tag';el.textContent='程式版本 '+V;
