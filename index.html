@@ -633,13 +633,14 @@
             <div class="fr" style="align-items:flex-end">
               <div class="fg" style="max-width:130px"><label>平時成績（0–99）</label>
                 <input type="text" inputmode="decimal" id="tea-wiz-score" placeholder="輸入分數"
-                  onclick="openNP('tea-wiz-score','平時成績',v=>{document.getElementById('tea-wiz-score').value=v;})" readonly
+                  onclick="openNP('tea-wiz-score','平時成績',v=>{document.getElementById('tea-wiz-score').value=v;teaWizAuto(true);})" readonly
                   style="cursor:pointer;font-family:'DM Mono',monospace;font-size:22px;font-weight:700;color:var(--ink);text-align:center">
               </div>
               <div class="fg"><label>評語</label>
-                <textarea id="tea-wiz-comment" style="min-height:80px" placeholder="填寫評語..."></textarea>
+                <textarea id="tea-wiz-comment" style="min-height:80px" placeholder="填寫評語..." oninput="teaWizAutoSoon()" onblur="teaWizAuto(false)"></textarea>
               </div>
             </div>
+            <div id="tea-wiz-status" style="margin-top:8px;font-size:12px;min-height:18px;color:var(--muted)">輸入分數或評語後會<strong>自動儲存</strong>。</div>
             <div class="bg" style="margin-top:12px">
               <button class="btn btn-s btn-sm" onclick="teaWizBack(3)">← 返回</button>
               <button class="btn btn-g btn-sm" onclick="teaWizSaveAndNext()">儲存並填下一位 →</button>
@@ -722,9 +723,8 @@
           <div id="jsup-form-area">
             <!-- ★ 需求2：上方送出鍵 -->
             <div class="bg" style="margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--cream)">
-              <button class="btn btn-g" onclick="submitJurySignup()">✓ 確認送出報名</button>
-              <button class="btn btn-s btn-sm" onclick="saveJurySignupDraft()">暫時儲存草稿</button>
-              <span style="font-family:'DM Mono',monospace;font-size:9px;color:var(--muted)">↓ 填完下方各考場選項後送出</span>
+              <button class="btn btn-g" onclick="submitJurySignup()">✓ 完成，查看報名摘要</button>
+              <span style="font-family:'DM Mono',monospace;font-size:10px;color:var(--muted)">↓ 選好各考場後<strong>會自動送出</strong>，不需另外按確認</span>
             </div>
 
             <!-- 說明文字 -->
@@ -746,8 +746,7 @@
             <textarea id="jsup-global-note" style="width:100%;padding:10px 14px;border:1px solid var(--border);border-radius:var(--r);font-size:13px;min-height:80px;outline:none;resize:vertical;font-family:Noto Serif TC,serif;line-height:1.8;background:var(--paper)" placeholder="如有其他需要說明的事項，請填寫於此..."></textarea>
 
             <div class="bg" style="margin-top:16px">
-              <button class="btn btn-g" onclick="submitJurySignup()">✓ 確認送出報名</button>
-              <button class="btn btn-s btn-sm" onclick="saveJurySignupDraft()">暫時儲存</button>
+              <button class="btn btn-g" onclick="submitJurySignup()">✓ 完成，查看報名摘要</button>
             </div>
           </div>
         </div>
@@ -1629,6 +1628,6 @@
     <button class="bs-exit" onclick="exitBigScreen()">離開大螢幕</button>
   </div>
 </div>
-<script src="js/app.js?v=2026-12-16-c"></script>
+<script src="js/app.js?v=2026-12-17-b"></script>
 </body>
 </html>
