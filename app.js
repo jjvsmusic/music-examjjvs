@@ -14440,7 +14440,12 @@ function _jsupLockNote(){
 function _jsupAssignedHtml(tid){
   const as=(DB.jurySignup[tid]||{})._assigned||{};
   const rows=_jsupGroups().map(g=>{
-    const rid=as[g.id];const r=rid&&DB.rooms.find(x=>x.id===rid);if(!r)return '';
+    const rid=as[g.id];if(!rid)return '';
+    if(rid==='__all__'){
+      const rs=_jsupGroupRooms(g);
+      return `<div style="padding:6px 0;font-size:13px">📌 <strong>${escHtml(g.name||'連動考場')}</strong>：<strong style="color:var(--sage)">所有考場皆需評分</strong>${rs.map(r=>`<div style="margin:3px 0 0 22px;font-size:12px">・${escHtml(r.name)}　🗓 ${fmtRoomDt(r)}${r.location?'　📍 '+escHtml(r.location):''}</div>`).join('')}</div>`;
+    }
+    const r=DB.rooms.find(x=>x.id===rid);if(!r)return '';
     return `<div style="padding:6px 0;font-size:13px">📌 <strong>${escHtml(g.name||'連動考場')}</strong>：您被分配至 <strong style="color:var(--sage)">${escHtml(r.name)}</strong>　🗓 ${fmtRoomDt(r)}${r.location?'　📍 '+escHtml(r.location):''}</div>`;
   }).join('');
   return rows?`<div style="background:#f0faf2;border:2px solid var(--sage);border-radius:var(--r);padding:12px 18px;margin-bottom:14px"><div style="font-weight:700;font-size:13px;margin-bottom:4px">✅ 科辦已分配評分考場</div>${rows}</div>`:'';
@@ -15121,7 +15126,7 @@ function renderJsupAssign(){
     const rooms=_jsupGroupRooms(g);
     const teachersIn=teachers().filter(t=>{const su=DB.jurySignup[t.id]||{};return rooms.some(r=>{const o=opts.find(x=>x.id===(su[r.id]||{}).optId);return o&&o.isAttend;});});
     const cnt={};rooms.forEach(r=>cnt[r.id]=0);
-    teachersIn.forEach(t=>{const a=((DB.jurySignup[t.id]||{})._assigned||{})[g.id];if(a&&cnt[a]!==undefined)cnt[a]++;});
+    teachersIn.forEach(t=>{const a=((DB.jurySignup[t.id]||{})._assigned||{})[g.id];if(a==='__all__')rooms.forEach(r=>cnt[r.id]++);else if(a&&cnt[a]!==undefined)cnt[a]++;});
     const unassigned=teachersIn.filter(t=>!(((DB.jurySignup[t.id]||{})._assigned||{})[g.id])).length;
     return `<div style="border:1px solid var(--border);border-radius:var(--r);margin-bottom:12px;overflow:hidden">
       <div style="background:var(--ink);color:var(--gold);padding:9px 14px;font-size:13px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
@@ -15134,7 +15139,7 @@ function renderJsupAssign(){
         const su=DB.jurySignup[t.id]||{};const first=rooms.find(r=>su[r.id]&&su[r.id].phone);const cur=(su._assigned||{})[g.id]||'';
         return `<tr><td><strong>${escHtml(t.name)}</strong></td><td>${escHtml(first?su[first.id].phone:'')||'—'}</td>
           <td><select onchange="jsupAssign('${t.id}','${g.id}',this.value)" style="padding:5px 9px;border:1px solid ${cur?'var(--sage)':'var(--rust)'};border-radius:var(--r);font-size:13px;background:var(--paper)">
-            <option value="">— 尚未分配 —</option>${rooms.map(r=>`<option value="${r.id}" ${cur===r.id?'selected':''}>${escHtml(r.name)}　${escHtml(fmtRoomDt(r))}</option>`).join('')}</select></td></tr>`;
+            <option value="">— 尚未分配 —</option><option value="__all__" ${cur==='__all__'?'selected':''}>✦ 全部考場皆評（${rooms.map(r=>escHtml(r.name)).join('、')}）</option>${rooms.map(r=>`<option value="${r.id}" ${cur===r.id?'selected':''}>${escHtml(r.name)}　${escHtml(fmtRoomDt(r))}</option>`).join('')}</select></td></tr>`;
       }).join(''):'<tr><td colspan="3" style="color:var(--muted);text-align:center;padding:14px">目前沒有老師在此群組選擇「確認參加」</td></tr>'}
       </tbody></table></div>
     </div>`;
@@ -15156,9 +15161,11 @@ function exportJsupAssignCSV(){
     teachers().forEach(t=>{
       const su=DB.jurySignup[t.id]||{};
       if(!rooms.some(r=>{const o=opts.find(x=>x.id===(su[r.id]||{}).optId);return o&&o.isAttend;}))return;
-      const a=(su._assigned||{})[g.id];const ar=a&&DB.rooms.find(r=>r.id===a);
+      const a=(su._assigned||{})[g.id];const ar=a&&a!=='__all__'&&DB.rooms.find(r=>r.id===a);
       const ph=rooms.map(r=>su[r.id]&&su[r.id].phone).find(Boolean)||'';
-      rows.push({'群組':g.name||'連動考場','老師':t.name,'手機':ph,'分配考場':ar?ar.name:'（尚未分配）','日期時間':ar?fmtRoomDt(ar):''});
+      rows.push({'群組':g.name||'連動考場','老師':t.name,'手機':ph,
+        '分配考場':a==='__all__'?'全部考場皆評（'+rooms.map(r=>r.name).join('、')+'）':(ar?ar.name:'（尚未分配）'),
+        '日期時間':a==='__all__'?rooms.map(r=>fmtRoomDt(r)).join('；'):(ar?fmtRoomDt(ar):'')});
     });
   });
   if(!rows.length){showToast('沒有可匯出的分配資料','warn');return;}
@@ -15596,7 +15603,7 @@ Object.keys(_fnMap).forEach(function(name){ window[name] = _fnMap[name]; });
 
 // ★ 版本標記：畫面右下角顯示小字，方便確認瀏覽器載入的是不是最新的 app.js（若還是舊版會顯示不同或沒有）
 (function(){
-  const V='2026-12-16-a';window.APP_VERSION=V;
+  const V='2026-12-16-b';window.APP_VERSION=V;
   try{
     const el=document.createElement('div');
     el.id='app-version-tag';el.textContent='程式版本 '+V;
