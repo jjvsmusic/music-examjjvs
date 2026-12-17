@@ -3630,6 +3630,33 @@ const _tdqId=(sid,type)=>'dq_'+sid+'_'+type;
 function _tdqRec(sid,type){return (DB.pendingApprovals||{})[_tdqId(sid,type)]||null;}
 function _tdqEsc(x){return escHtml(x||'');}
 // 老師名單每個修別下方的狀態說明
+// ★ 高分（≥90）審核結果：顯示在老師的評量卡片上（管理員不同意時會附上原因）
+function _hsStatusLine(sid,type){
+  const r=(DB.pendingApprovals||{})['tea_'+sid+'_'+type];
+  if(!r||r.kind!=='teacher')return '';
+  const cur=DB.teacherComments?.[sid]?.[type]?.score;
+  const box=(bg,bd,html)=>`<div style="margin:6px 14px 0;padding:7px 10px;background:${bg};border-left:3px solid ${bd};font-size:12px;line-height:1.7;color:var(--ink)">${html}</div>`;
+  if(r.status==='pending'&&cur===r.score)return box('#fff7e6','var(--gold)',`⏳ <strong>${r.score} 分・待管理員審核</strong>（分數已儲存）`);
+  if(r.status==='approved'&&cur===r.score)return box('#eef3ee','var(--sage)',`✓ <strong>管理員已同意 ${r.score} 分</strong>`);
+  if(r.status==='rejected'&&(cur===r.finalScore||cur===r.score))return box('#fdecea','var(--rust)',`✗ <strong>管理員未同意 ${r.score} 分，已改為 ${r.finalScore??89} 分</strong><br>管理員說明：${_tdqEsc(r.reviewReason||'（未填寫說明）')}`);
+  return '';
+}
+// 頁面上方提醒：管理員不同意的高分（老師按「知道了」後不再顯示）
+function _hsRejectNoticeHtml(){
+  const me=ST.user?.id;if(!me||ST.role!=='teacher')return '';
+  const list=Object.entries(DB.pendingApprovals||{}).filter(([id,r])=>r&&r.kind==='teacher'&&r.status==='rejected'&&r.submittedBy===me&&!r.teacherAck);
+  if(!list.length)return '';
+  return `<div style="margin-bottom:12px;padding:12px 16px;background:#fdecea;border:1px solid var(--rust);border-left:4px solid var(--rust);border-radius:var(--r);font-size:13px;line-height:1.8">
+    <div style="font-weight:700;margin-bottom:4px">⚠ 管理員未同意以下高分，已自動調整</div>
+    ${list.map(([id,r])=>{const st=DB.users.find(u=>u.id===r.sid);return `<div style="padding:6px 0;border-top:1px dashed rgba(0,0,0,.12)"><strong>${_tdqEsc(st?st.name:r.sid)}</strong>（${typeName(r.scoreType)}）${r.score} 分 → <strong>${r.finalScore??89} 分</strong><br><span style="color:var(--muted)">管理員說明：${_tdqEsc(r.reviewReason||'（未填寫說明）')}</span>
+      <button class="btn btn-s btn-xs" style="margin-left:8px" onclick="teaHsAck('${id}')">知道了</button></div>`;}).join('')}
+  </div>`;
+}
+function teaHsAck(id){
+  const r=DB.pendingApprovals?.[id];if(!r)return;
+  r.teacherAck=true;fbSet('pendingApprovals',id,r);renderTeaTable();
+}
+window.teaHsAck=teaHsAck;
 function _tdqStatusLine(sid,type){
   const r=_tdqRec(sid,type);if(!r||r.kind!=='disq')return '';
   const box=(bg,bd,html)=>`<div style="margin:6px 14px 0;padding:7px 10px;background:${bg};border-left:3px solid ${bd};font-size:12px;line-height:1.7;color:var(--ink)">${html}</div>`;
@@ -3746,28 +3773,29 @@ function renderTeaTable(){
             <span style="font-family:DM Mono,monospace;font-size:9px;letter-spacing:1px;color:${done?'var(--sage)':'var(--muted)'}">${typeName(k)}</span>
             <strong style="font-size:13px">${iname(s[k])}</strong>
             ${(_selfStudentsOf(ST.user?.id)[s.id]||[]).includes(k)?'<span class="badge b-minor" style="font-size:9px">自行新增</span>':''}
-            ${done?`<span style="font-family:DM Mono,monospace;font-size:15px;font-weight:700;${scoreColor}">${t.score}</span>`:`<span style="font-family:DM Mono,monospace;font-size:11px;color:var(--border)">未填</span>`}
+            ${done?`<span id="tsc-${s.id}-${k}" style="font-family:DM Mono,monospace;font-size:15px;font-weight:700;${scoreColor}">${t.score}</span>`:`<span id="tsc-${s.id}-${k}" style="font-family:DM Mono,monospace;font-size:11px;color:var(--border)">未填</span>`}
           </label>
           ${done?`<button class="btn btn-s btn-xs" onclick="teaInlineEdit('${s.id}','${k}')">修改</button>`:''}
           ${(()=>{const _r=_tdqRec(s.id,k);if(_r&&_r.kind==='disq'&&_r.status==='approved')return '';return `<button class="btn btn-xs" style="background:var(--white);color:var(--rust);border:1px solid var(--rust)" onclick="teaDqOpen('${s.id}','${k}')" title="建議管理員讓這位學生扣考（需寫原因，由管理員審核）">🚫 ${(_r&&_r.kind==='disq'&&_r.status==='pending')?'修改扣考建議':'建議扣考'}</button>`;})()}
           ${(_selfStudentsOf(ST.user?.id)[s.id]||[]).includes(k)?`<button class="btn btn-o btn-xs" onclick="teaSelfRemove('${s.id}','${k}')" title="只是移出名單，已填的評量不會刪除">移出名單</button>`:''}
         </div>
-        ${_tdqStatusLine(s.id,k)}
+        ${_tdqStatusLine(s.id,k)}${_hsStatusLine(s.id,k)}
         <div id="tea-inline-form-${s.id}-${k}" style="display:none;margin-top:10px;padding:12px;background:var(--cream);border-radius:var(--r)">
           <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
             <div style="flex:0 0 120px">
               <div style="font-family:DM Mono,monospace;font-size:8px;letter-spacing:1px;color:var(--muted);margin-bottom:4px">平時成績（0–99）</div>
               <input type="text" inputmode="decimal" id="ti-score-${s.id}-${k}" value="${t?.score??''}"
                 placeholder="輸入分數" readonly
-                onclick="openNP('ti-score-${s.id}-${k}','平時成績',v=>{document.getElementById('ti-score-${s.id}-${k}').value=v;})"
+                onclick="openNP('ti-score-${s.id}-${k}','平時成績',v=>{document.getElementById('ti-score-${s.id}-${k}').value=v;teaAutoSave('${s.id}','${k}',true);})"
                 style="width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:var(--r);font-family:DM Mono,monospace;font-size:20px;font-weight:700;text-align:center;cursor:pointer;outline:none;background:var(--white)">
             </div>
             <div style="flex:1;min-width:180px">
               <div style="font-family:DM Mono,monospace;font-size:8px;letter-spacing:1px;color:var(--muted);margin-bottom:4px">評語</div>
-              <textarea id="ti-comment-${s.id}-${k}" style="width:100%;min-height:64px;padding:8px 10px;border:1px solid var(--border);border-radius:var(--r);font-family:Noto Serif TC,serif;font-size:13px;line-height:1.7;resize:vertical;outline:none;background:var(--white)" placeholder="填寫評語...">${t?.comment??''}</textarea>
+              <textarea id="ti-comment-${s.id}-${k}" oninput="teaAutoSaveSoon('${s.id}','${k}')" onblur="teaAutoSave('${s.id}','${k}')" style="width:100%;min-height:64px;padding:8px 10px;border:1px solid var(--border);border-radius:var(--r);font-family:Noto Serif TC,serif;font-size:13px;line-height:1.7;resize:vertical;outline:none;background:var(--white)" placeholder="填寫評語...">${t?.comment??''}</textarea>
             </div>
           </div>
           ${_tdqBlockHtml(s.id,k,'ti')}
+          <div id="ti-status-${s.id}-${k}" style="margin-top:8px;font-size:12px;min-height:18px;color:var(--muted)">輸入分數或評語後會<strong>自動儲存</strong>，不需要再按儲存。</div>
           <div style="display:flex;gap:7px;margin-top:8px">
             <button class="btn btn-g btn-sm" onclick="teaInlineSave('${s.id}','${k}')">✓ 儲存</button>
             <button class="btn btn-s btn-sm" onclick="document.getElementById('tea-inline-form-${s.id}-${k}').style.display='none'">取消</button>
@@ -3780,15 +3808,15 @@ function renderTeaTable(){
         <div>
           <strong>${s.name}</strong>
           <span style="font-family:DM Mono,monospace;font-size:9px;color:var(--muted);margin-left:8px">${s.class}·座${s.seat}</span>
-          ${allDone?'<span class="badge b-elective" style="margin-left:6px">已評量</span>':'<span class="badge b-absent" style="margin-left:6px">未評量</span>'}
+          ${allDone?`<span id="tbadge-${s.id}" class="badge b-elective" style="margin-left:6px">已評量</span>`:`<span id="tbadge-${s.id}" class="badge b-absent" style="margin-left:6px">未評量</span>`}
           <span style="font-family:DM Mono,monospace;font-size:9px;margin-left:6px;color:${s.repDone?'var(--sage)':'var(--muted)'}" title="學生是否已完成曲目填報（與老師評量無關）">${s.repDone?'曲目已填':'曲目未填'}</span>
         </div>
-        <span class="dot ${allDone?'dg':'dr'}" title="${allDone?'已完成評量':'尚未完成評量'}"></span>
+        <span id="tdot-${s.id}" class="dot ${allDone?'dg':'dr'}" title="${allDone?'已完成評量':'尚未完成評量'}"></span>
       </div>
       ${typeRows}
     </div>`;
   }).join('');
-  ob.innerHTML=_teaHiddenNoticeHtml(cf)+ob.innerHTML;
+  ob.innerHTML=_hsRejectNoticeHtml()+_teaHiddenNoticeHtml(cf)+ob.innerHTML;
 }
 
 window.renderTeaTable=renderTeaTable;
@@ -3822,6 +3850,81 @@ function teaInlineEdit(sid,type){
 }
 window.teaInlineEdit=teaInlineEdit;
 
+// ════════════════════════════════════════════════
+// ★ 平時評量：打完分數／評語就自動儲存（不需再按「儲存」）
+// ════════════════════════════════════════════════
+// 共用寫入：寫入分數＋評語、記錄評量老師、更新 teaDone、建議扣考
+function _teaCommitScore(sid,type,score,comment,dq){
+  if(!DB.teacherComments[sid])DB.teacherComments[sid]={};
+  const _a=ST.user&&ST.user.role==='teacher'?ST.user:null;
+  DB.teacherComments[sid][type]={score,comment,
+    teacherId:_a?_a.id:(DB.teacherComments[sid][type]?.teacherId||''),
+    teacherName:_a?_a.name:(DB.teacherComments[sid][type]?.teacherName||'')};
+  const s=DB.users.find(u=>u.id===sid);
+  if(s){s.teaDone=_teaStuDone(s);fbSet('users',s.id,{teaDone:s.teaDone});}
+  fbSet('teacherComments',sid,{...DB.teacherComments[sid]});
+  if(dq)_tdqCommit(sid,type,dq);
+  // 若這筆分數已有「待審核」的高分紀錄，同步最新評語（讓管理員看到的是現在的評語）
+  const pr=DB.pendingApprovals?.['tea_'+sid+'_'+type];
+  if(pr&&pr.status==='pending'&&pr.score===score&&(pr.comment||'')!==comment){pr.comment=comment;fbSet('pendingApprovals','tea_'+sid+'_'+type,pr);}
+}
+// 自動儲存後只更新畫面上必要的部分（不重畫整個清單，避免老師正在輸入時游標跳掉）
+function _teaAutoRefreshUI(sid,type){
+  const s=DB.users.find(u=>u.id===sid);if(!s)return;
+  const t=DB.teacherComments[sid]?.[type];
+  const row=document.getElementById('ttr-'+sid+'-'+type);
+  if(row&&t){
+    const cb=row.querySelector('input[type=checkbox]');if(cb)cb.checked=true;
+    const sc=document.getElementById('tsc-'+sid+'-'+type);
+    if(sc){sc.textContent=t.score;sc.style.cssText='font-family:DM Mono,monospace;font-size:15px;font-weight:700;'+(t.score<60?'color:var(--red)':'color:var(--sage)');}
+  }
+  const types=_teaVisibleTypes(s);const all=_teaStuDone(s,types);
+  const badge=document.getElementById('tbadge-'+sid);
+  if(badge){badge.className='badge '+(all?'b-elective':'b-absent');badge.textContent=all?'已評量':'未評量';}
+  const dot=document.getElementById('tdot-'+sid);if(dot)dot.className='dot '+(all?'dg':'dr');
+  const body=document.getElementById('tea-overview-body');
+  if(body){
+    const n=body.querySelectorAll('.dot.dg').length,tot=body.querySelectorAll('[id^="tcard-"]').length;
+    const dn=document.getElementById('tea-done-n'),tn=document.getElementById('tea-total-n'),pg=document.getElementById('tea-prog');
+    if(dn)dn.textContent=n;if(tn)tn.textContent=tot;if(pg&&tot)pg.style.width=Math.round(n*100/tot)+'%';
+  }
+}
+function _teaStatus(sid,type,html){const el=document.getElementById('ti-status-'+sid+'-'+type);if(el)el.innerHTML=html||'';}
+function teaAutoSaveSoon(sid,type,ms){
+  window._teaAutoT=window._teaAutoT||{};const k=sid+'_'+type;
+  if(window._teaAutoT[k])clearTimeout(window._teaAutoT[k]);
+  _teaStatus(sid,type,'<span style="color:var(--muted)">輸入中…停下來會自動儲存</span>');
+  window._teaAutoT[k]=setTimeout(()=>{window._teaAutoT[k]=null;teaAutoSave(sid,type);},ms==null?1200:ms);
+}
+// fromScore：剛用數字鍵盤輸入分數 → 分數達 90（含）以上時，立刻請老師填寫理由
+function teaAutoSave(sid,type,fromScore){
+  const k=sid+'_'+type;
+  if(window._teaAutoT&&window._teaAutoT[k]){clearTimeout(window._teaAutoT[k]);window._teaAutoT[k]=null;}
+  const scoreEl=document.getElementById('ti-score-'+sid+'-'+type);
+  const commentEl=document.getElementById('ti-comment-'+sid+'-'+type);
+  if(!scoreEl)return;
+  const score=parseFloat(scoreEl.value);
+  const comment=(commentEl?.value||'').trim();
+  if(isNaN(score)){_teaStatus(sid,type,comment?'<span style="color:var(--rust)">⚠ 請先輸入分數，評語尚未儲存（輸入分數後會自動儲存）</span>':'');return;}
+  if(score>99||score<0){_teaStatus(sid,type,'<span style="color:var(--rust)">分數需介於 0–99</span>');return;}
+  const dq=_tdqRead(sid,type,'ti');
+  if(dq.error){_teaStatus(sid,type,'<span style="color:var(--rust)">⚠ '+escHtml(dq.error)+'（填好後才會儲存）</span>');return;}
+  const cur=DB.teacherComments[sid]?.[type];
+  const same=cur&&cur.score===score&&(cur.comment||'')===comment;
+  if(!same){
+    _teaCommitScore(sid,type,score,comment,dq);
+    _teaAutoRefreshUI(sid,type);
+  }
+  const t=new Date().toLocaleTimeString('zh-TW',{hour:'2-digit',minute:'2-digit',hour12:false});
+  _teaStatus(sid,type,`<span style="color:var(--sage)">✓ 已自動儲存（${t}）${comment?'':'　<span style="color:#b8860b">尚未填寫評語</span>'}</span>`);
+  // 90 分（含）以上：需向管理員說明理由（只在剛輸入分數／按儲存時詢問，不在老師打評語時打擾）
+  if(fromScore&&score>=90&&ST.role!=='admin'){
+    const pendingId='tea_'+sid+'_'+type;const ex=DB.pendingApprovals?.[pendingId];
+    if(!(ex&&ex.status==='pending'&&ex.score===score))openHighScoreReasonModal({kind:'teacher',score,comment,sid,scoreType:type,pendingId});
+  }
+}
+window.teaAutoSave=teaAutoSave;window.teaAutoSaveSoon=teaAutoSaveSoon;
+
 function teaInlineSave(sid,type){
   const scoreEl=document.getElementById('ti-score-'+sid+'-'+type);
   const commentEl=document.getElementById('ti-comment-'+sid+'-'+type);
@@ -3834,20 +3937,7 @@ function teaInlineSave(sid,type){
   if(score<0){showToast('分數不可為負','err');return;}
   const _dq=_tdqRead(sid,type,'ti'); // ★ 建議扣考：勾選時原因必填
   if(_dq.error){showToast(_dq.error,'err');return;}
-  if(!DB.teacherComments[sid])DB.teacherComments[sid]={};
-  // ★ 記錄填寫此評語的老師（供成績單顯示指導老師用）
-  {const _a=ST.user&&ST.user.role==='teacher'?ST.user:null;
-   DB.teacherComments[sid][type]={score,comment,
-     teacherId:_a?_a.id:(DB.teacherComments[sid][type]?.teacherId||''),
-     teacherName:_a?_a.name:(DB.teacherComments[sid][type]?.teacherName||'')};}
-  const s=DB.users.find(u=>u.id===sid);
-  if(s){
-    // ★ 只要有任何一個修別已填，就標記為 teaDone（只寫此欄位，不覆蓋學生其他資料）
-    s.teaDone=_teaStuDone(s);
-    fbSet('users',s.id,{teaDone:s.teaDone});
-  }
-  fbSet('teacherComments',sid,{...DB.teacherComments[sid]});
-  _tdqCommit(sid,type,_dq);
+  _teaCommitScore(sid,type,score,comment,_dq);
   showToast('已儲存 ✓','ok');
   renderTeaTable();
   setTimeout(teaCheckAllDone, 200);
@@ -4128,7 +4218,34 @@ window.teaWizPickType=teaWizPickType;
 function teaWizBack(toStep){teaWizShowStep(toStep);}
 window.teaWizBack=teaWizBack;
 
+// ★ 逐生評量精靈：打完分數／評語自動儲存（不需按「儲存並填下一位」）
+function teaWizAutoSoon(){
+  if(window._twAutoT)clearTimeout(window._twAutoT);
+  const st=document.getElementById('tea-wiz-status');if(st)st.innerHTML='<span style="color:var(--muted)">輸入中…停下來會自動儲存</span>';
+  window._twAutoT=setTimeout(()=>{window._twAutoT=null;teaWizAuto(false);},1200);
+}
+function teaWizAuto(fromScore){
+  if(window._twAutoT){clearTimeout(window._twAutoT);window._twAutoT=null;}
+  const sid=TWZ.sid,type=TWZ.type;if(!sid||!type)return;
+  const st=document.getElementById('tea-wiz-status');
+  const score=parseFloat(document.getElementById('tea-wiz-score').value);
+  const comment=(document.getElementById('tea-wiz-comment').value||'').trim();
+  if(isNaN(score)){if(st)st.innerHTML=comment?'<span style="color:var(--rust)">⚠ 請先輸入分數，評語尚未儲存（輸入分數後會自動儲存）</span>':'';return;}
+  if(score>99||score<0){if(st)st.innerHTML='<span style="color:var(--rust)">分數需介於 0–99</span>';return;}
+  const dq=_tdqRead(sid,type,'tw');
+  if(dq.error){if(st)st.innerHTML='<span style="color:var(--rust)">⚠ '+escHtml(dq.error)+'（填好後才會儲存）</span>';return;}
+  const cur=DB.teacherComments[sid]?.[type];
+  if(!(cur&&cur.score===score&&(cur.comment||'')===comment)){_teaCommitScore(sid,type,score,comment,dq);_teaAutoRefreshUI(sid,type);}
+  const t=new Date().toLocaleTimeString('zh-TW',{hour:'2-digit',minute:'2-digit',hour12:false});
+  if(st)st.innerHTML=`<span style="color:var(--sage)">✓ 已自動儲存（${t}）${comment?'':'　<span style="color:#b8860b">尚未填寫評語</span>'}</span>`;
+  if(fromScore&&score>=90&&ST.role!=='admin'){
+    const pendingId='tea_'+sid+'_'+type;const ex=DB.pendingApprovals?.[pendingId];
+    if(!(ex&&ex.status==='pending'&&ex.score===score))openHighScoreReasonModal({kind:'teacher',score,comment,sid,scoreType:type,pendingId});
+  }
+}
+window.teaWizAuto=teaWizAuto;window.teaWizAutoSoon=teaWizAutoSoon;
 function teaWizSave(){
+  if(window._twAutoT){clearTimeout(window._twAutoT);window._twAutoT=null;}
   const sid=TWZ.sid;const type=TWZ.type;
   if(!sid||!type)return;
   const score=parseFloat(document.getElementById('tea-wiz-score').value);
@@ -13397,7 +13514,7 @@ function openHighScoreReasonModal(ctx){
   const descEl=document.getElementById('hs-reason-desc');
   if(descEl){
     if(ctx.kind==='teacher'){
-      descEl.innerHTML='您給予的分數達 90 分（含）以上（分數已儲存）。<br>依本系統規定，達 90 分（含）以上的分數需向管理員<strong>提供具體理由說明</strong>，請於下方填寫您給予此分數的理由：';
+      descEl.innerHTML='您給予的分數達 90 分（含）以上（分數已儲存）。<br>依本系統規定，達 90 分（含）以上的分數需向管理員<strong>提供具體理由說明</strong>，請於下方填寫您給予此分數的理由：<br><span style="color:var(--rust);font-size:12px">※ 此理由只給管理員審核，<strong>不是學生的評語</strong>；學生評語請在「評語」欄另外填寫（會自動儲存）。</span>';
     } else {
       descEl.innerHTML='您給予的分數超過該生年級的評分上限（分數已暫存）。<br>依本系統規定，超過上限的分數需向管理員<strong>提供具體理由說明</strong>並經審核通過，否則此項將暫以 <strong>'+(ctx.cap!=null?ctx.cap:'')+'</strong> 分（該年級上限）計分，請於下方填寫您給予此分數的理由：';
     }
@@ -13535,10 +13652,8 @@ function approvePendingScore(pendingId){
     const cur=DB.teacherComments[rec.sid]?.[rec.scoreType]?.score;
     if(cur!==rec.score){
       if(!DB.teacherComments[rec.sid])DB.teacherComments[rec.sid]={};
-      DB.teacherComments[rec.sid][rec.scoreType]={
-        score:rec.score,
-        comment:DB.teacherComments[rec.sid][rec.scoreType]?.comment||rec.comment||'',
-      };
+      {const old=DB.teacherComments[rec.sid][rec.scoreType]||{};
+       DB.teacherComments[rec.sid][rec.scoreType]={...old,score:rec.score,comment:old.comment||rec.comment||''};}
       fbSet('teacherComments',rec.sid,{...DB.teacherComments[rec.sid]});
       const s=DB.users.find(u=>u.id===rec.sid);
       if(s){
@@ -13569,7 +13684,12 @@ function rejectPendingScore(pendingId){
   const rec=DB.pendingApprovals?.[pendingId];
   if(!rec){showToast('找不到審核紀錄','err');return;}
   if(rec.status!=='pending'){showToast('此紀錄已處理','warn');return;}
-  if(!confirm('確定拒絕此分數？\n系統將自動以該生年級評分上限（'+(rec.cap??89)+' 分）寫入。')){return;}
+  // ★ 不同意時必須說明原因（會顯示給老師）
+  const _d=_getApprovalDesc(rec);
+  const why=prompt('不同意此分數：'+_d.stuName+'（'+rec.score+' 分）\n系統將改以 '+(rec.cap??89)+' 分寫入。\n\n請輸入不同意的原因（會顯示給老師／評審）：','');
+  if(why===null)return; // 取消
+  if(why.trim().length<2){showToast('請填寫不同意的原因','err');return;}
+  rec.reviewReason=why.trim();
   rec.status='rejected';
   rec.reviewedAt=new Date().toISOString();
   rec.reviewedBy=ST.user?.id||'admin';
@@ -13579,7 +13699,9 @@ function rejectPendingScore(pendingId){
   // 將 89 分寫入對應集合
   if(rec.kind==='teacher'){
     if(!DB.teacherComments[rec.sid])DB.teacherComments[rec.sid]={};
-    DB.teacherComments[rec.sid][rec.scoreType]={score:89,comment:rec.comment||''};
+    // ★ 保留老師「目前」的評語與評量老師（原本會用申請當下的舊評語覆蓋，導致評語被清掉）
+    {const old=DB.teacherComments[rec.sid][rec.scoreType]||{};
+     DB.teacherComments[rec.sid][rec.scoreType]={...old,score:(rec.cap??89),comment:(old.comment!=null&&old.comment!=='')?old.comment:(rec.comment||'')};}
     fbSet('teacherComments',rec.sid,{...DB.teacherComments[rec.sid]});
     const s=DB.users.find(u=>u.id===rec.sid);
     if(s){
@@ -13983,7 +14105,9 @@ function renderTeaProgressPage(){
     const spec=(d.t.specialtyInsts||[]).map(id=>iname(id)).filter(Boolean).join('、');
     const rows=d.items.map(i=>{
       const sc=i.has?`<strong style="font-size:14px">${escHtml(String(i.score))}</strong>`:'<span style="color:var(--rust);font-weight:700">未填</span>';
-      const cm=i.comment?`<span title="${escHtml(i.comment)}">${escHtml(i.comment.length>36?i.comment.slice(0,36)+'…':i.comment)}</span>`:(i.has?'<span style="color:#b8860b;font-weight:700">缺評語</span>':'<span style="color:var(--muted)">—</span>');
+      const _pr=(DB.pendingApprovals||{})['tea_'+i.s.id+'_'+i.k];
+      const _prNote=(_pr&&_pr.status==='pending')?`<div style="font-size:10px;color:var(--muted)">高分（≥90）理由審核中${_pr.comment?'；申請當時的評語：'+escHtml(_pr.comment.slice(0,30)):''}</div>`:'';
+      const cm=i.comment?`<span title="${escHtml(i.comment)}">${escHtml(i.comment.length>36?i.comment.slice(0,36)+'…':i.comment)}</span>`:(i.has?'<span style="color:#b8860b;font-weight:700">缺評語</span>'+_prNote:'<span style="color:var(--muted)">—</span>');
       const other=(i.by&&i.by!==d.t.name)?`<div style="font-size:10px;color:var(--muted)">評量者：${escHtml(i.by)}</div>`:'';
       return `<tr><td>${escHtml(i.s.class||'')}・${escHtml(String(i.s.seat||''))}</td><td><strong>${escHtml(i.s.name)}</strong></td><td>${tn[i.k]} ${escHtml(iname(i.s[i.k])||'')}</td><td style="text-align:center">${sc}</td><td>${cm}${other}</td></tr>`;
     }).join('');
@@ -14079,7 +14203,7 @@ function _jcCardsHtml(){
     const rows=(r.changes||[]).map(c=>`<div style="padding:6px 0;border-bottom:1px dashed var(--border);font-size:13px"><strong>${escHtml(c.room)}</strong>：<span style="color:var(--muted)">${escHtml(c.from)}</span> <span style="color:var(--rust)">→</span> <strong>${escHtml(c.to)}</strong></div>`).join('');
     return `<div class="appr-card ${r.status}">
       <div class="appr-head"><div><span class="appr-type">修改報名</span><strong class="appr-stu">${escHtml(r.teacherName||r.tid)} 老師</strong></div></div>
-      <div class="appr-meta">${fmt(r.submittedAt)}</div>
+      <div class="appr-meta">${fmt(r.updatedAt||r.submittedAt)}</div>
       <div style="margin:8px 0">${rows||'<span style="color:var(--muted)">（無明細）</span>'}</div>
       ${r.status!=='pending'?`<div class="appr-review"><span class="appr-st appr-ok">✓ 已知悉</span> <span class="appr-meta">由 ${escHtml(r.reviewedByName||'-')} 於 ${fmt(r.reviewedAt)}</span></div>`:''}
       <div class="appr-acts">${r.status==='pending'
@@ -14267,7 +14391,7 @@ function renderPendingApprovalsPage(){
         ?'<span class="appr-st appr-ok">✓ 已同意</span>'
         :`<span class="appr-st appr-no">✗ 已拒絕（${r.cap??89}分上限）</span>`);
     const reviewInfo=r.status!=='pending'
-      ?`<div class="appr-review">${statusBadge} <span class="appr-meta">由 ${r.reviewedByName||r.reviewedBy||'-'} 於 ${fmtTime(r.reviewedAt)}</span></div>`
+      ?`<div class="appr-review">${statusBadge} <span class="appr-meta">由 ${r.reviewedByName||r.reviewedBy||'-'} 於 ${fmtTime(r.reviewedAt)}</span></div>${r.status==='rejected'?`<div class="appr-reason"><span class="appr-reason-l">不同意原因：</span>${(r.reviewReason||'（未填寫說明）').replace(/</g,'&lt;')}</div>`:''}`
       :`<div class="appr-review">${statusBadge}</div>`;
     const actions=r.status==='pending'
       ?`<div class="appr-acts">
@@ -14299,7 +14423,7 @@ function renderPendingApprovalsPage(){
   tab.innerHTML=_jcUi.html+_taUi.html+_iaUi.html+_dqUi.html+`
     <div class="card">
       <div class="card-t">📋 分數審核 — 待審核（${pending.length}）</div>
-      <p style="font-size:13px;color:var(--muted);margin-bottom:14px;line-height:1.7">超過軟上限的分數會在此列出由您事後審核：<br>• <strong>現場評分</strong>超過該生年級上限（高一 ${DB.config.scoreCaps?.[1]??85} / 高二 ${DB.config.scoreCaps?.[2]??87} / 高三 ${DB.config.scoreCaps?.[3]??89} 分）→ 暫以年級上限計分，待審核。<br>• <strong>平時成績</strong>達 90 分（含）以上 → 分數已生效，列此事後審核。<br>同意 → 採用原分數；不同意 → 自動改為該項上限。<br>另外，所有分數一律不得超過 <strong>${DB.config.hardCap||95}</strong> 分（硬上限，輸入時直接擋下，不會進入審核）。<br><span style="color:var(--orange);font-size:12px">※ 教師與評審不會收到審核結果通知，請在所有評分結束後再統一處理。</span></p>
+      <p style="font-size:13px;color:var(--muted);margin-bottom:14px;line-height:1.7">超過軟上限的分數會在此列出由您事後審核：<br>• <strong>現場評分</strong>超過該生年級上限（高一 ${DB.config.scoreCaps?.[1]??85} / 高二 ${DB.config.scoreCaps?.[2]??87} / 高三 ${DB.config.scoreCaps?.[3]??89} 分）→ 暫以年級上限計分，待審核。<br>• <strong>平時成績</strong>達 90 分（含）以上 → 分數已生效，列此事後審核。<br>同意 → 採用原分數；不同意 → 自動改為該項上限。<br>另外，所有分數一律不得超過 <strong>${DB.config.hardCap||95}</strong> 分（硬上限，輸入時直接擋下，不會進入審核）。<br><span style="color:var(--orange);font-size:12px">※ 平時評量（老師）：您按「不同意」時需填寫原因，老師重新整理後會在該生的評量卡片與頁面上方看到「未獲同意」與您的說明；現場評分（評審）不會收到通知，建議在所有評分結束後再統一處理。</span></p>
       <div style="background:var(--cream);border:1px dashed var(--gold);border-radius:var(--r);padding:10px 14px;margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
         <div style="font-size:12px;color:var(--muted);line-height:1.6">
           <strong style="color:var(--ink)">🔍 掃描既有 90+ 分紀錄</strong><br>
@@ -14609,7 +14733,7 @@ function _jsupEditBanner(show){
   if(!b){
     b=document.createElement('div');b.id='jsup-edit-banner';
     b.style.cssText='display:none;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px;padding:12px 16px;background:#fff8e6;border:1px solid var(--gold);border-left:4px solid var(--gold);border-radius:var(--r);font-size:13px;line-height:1.7';
-    b.innerHTML='<span>✎ <strong>您正在修改已送出的報名</strong>：原本的選擇都已帶入，可改參加與否、也可勾選其他考場。改完請按「確認送出報名」才會更新；若不想改了，請按「取消修改」。</span><button type="button" class="btn btn-s btn-sm" onclick="cancelJsupEdit()">取消修改</button>';
+    b.innerHTML='<span>✎ <strong>您正在修改已送出的報名</strong>：原本的選擇都已帶入，可改參加與否、也可勾選其他考場。<strong>每次選擇後會自動送出更新</strong>，不需要再按確認；改完可按「完成」回到摘要。</span><button type="button" class="btn btn-g btn-sm" onclick="submitJurySignup()">✓ 完成</button>';
     formEl.insertBefore(b,formEl.firstChild);
   }
   b.style.display=show?'flex':'none';
@@ -14623,7 +14747,7 @@ function _jsupReopenForm(){
   renderJurySignupPage(true);
   _jsupEditBanner(true);
   try{window.scrollTo({top:0,behavior:'smooth'});}catch(e){}
-  showToast('已帶入原本的選擇，修改後請按「確認送出報名」','');
+  showToast('已帶入原本的選擇，選擇後會自動送出更新','');
 }
 function cancelJsupEdit(){
   const tid=ST.user?.id;if(!tid)return;
@@ -14744,6 +14868,7 @@ function renderJurySignupPage(forceForm){
   if(!rowsBody)return;
 
   _jsupNormalizeLinks(tid);
+  _jsupSetHint(forceForm||existing._submitted?'':'<span style="color:var(--muted)">請選擇各考場的出席狀態，選好後<strong>會自動送出</strong>，不需要再按確認。</span>');
   // ★ 連動群組合併成一列（代表考場＝老師看得到的第一個）
   const _vis=_jsupRoomsForTeacher().rooms;
   const _seen=new Set();const _units=[];
@@ -14860,6 +14985,7 @@ function jsupPickOpt(roomId,optId){
   DB.jurySignup[tid][roomId].optId=wasChosen?'':optId;
 
   _jsupApplyLinks(tid); // ★ 連動考場同步
+  _jsupAutoSubmitSoon(250); // ★ 選完立即自動送出（有必填欄位未填時會提示，填好後再送）
   // 更新按鈕樣式
   opts.forEach(o=>{
     const btn=document.getElementById(`jsup-optbtn-${roomId}-${o.id}`);
@@ -14966,6 +15092,7 @@ function jsupDraftSave(){
     DB.rooms.forEach(r=>{DB.jurySignup[tid][r.id]=jsupCollectRoom(r.id);});
     _jsupApplyLinks(tid);
     DB.jurySignup[tid]._globalNote=document.getElementById('jsup-global-note')?.value||'';
+    _jsupAutoSubmitSoon(900); // ★ 輸入停下來後自動送出
   },300);
 }
 window.jsupDraftSave=jsupDraftSave;
@@ -15002,51 +15129,124 @@ function submitJurySignup(){
     _submitJurySignupCore();
   });
 }
-function _submitJurySignupCore(){
-  const tid=ST.user?.id;if(!tid)return;
-  // ★ 立刻收集畫面上的最新輸入（原本 jsupDraftSave 有 300ms 延遲，剛輸入完馬上送出可能漏資料）
+// ── 收集畫面輸入 → 驗證 → 寫入送出（手動「完成」與「選完自動送出」共用）──
+function _jsupCollectAll(tid){
   if(typeof _jsupDebounce!=='undefined'&&_jsupDebounce){clearTimeout(_jsupDebounce);_jsupDebounce=null;}
   if(!DB.jurySignup[tid])DB.jurySignup[tid]={};
   DB.rooms.forEach(r=>{DB.jurySignup[tid][r.id]=jsupCollectRoom(r.id);});
   _jsupApplyLinks(tid);
   DB.jurySignup[tid]._globalNote=document.getElementById('jsup-global-note')?.value||'';
+}
+function _jsupValidate(tid){
   const opts=DB.config.jurySignupOptions||[];
-  const errors=[];
-  // ★ Bug4 修正：只需至少勾選一場，未選的考場允許跳過，不強制每場都需選擇
-  let hasAtLeastOne=false;
+  const errors=[];let hasOne=false;
   DB.rooms.forEach(r=>{
     const rd=(DB.jurySignup[tid]||{})[r.id]||{};
-    if(!rd.optId)return; // 未選此考場 → 跳過，不報錯
-    hasAtLeastOne=true;
+    if(!rd.optId)return;
+    hasOne=true;
     const opt=opts.find(o=>o.id===rd.optId);
-    if(opt?.isAttend&&!rd.phone) errors.push(`「${r.name}」請填寫您的手機號碼`);
+    if(opt?.isAttend&&!rd.phone)errors.push(`「${r.name}」請填寫您的手機號碼`);
     if(opt?.isSub){
-      if(!rd.subName) errors.push(`「${r.name}」請填寫代評老師姓名`);
-      if(!rd.subPhone) errors.push(`「${r.name}」請填寫代評老師手機號`);
-      if(!rd.subRoomId) errors.push(`「${r.name}」請選擇代評老師負責的考場`);
+      if(!rd.subName)errors.push(`「${r.name}」請填寫代評老師姓名`);
+      if(!rd.subPhone)errors.push(`「${r.name}」請填寫代評老師手機號`);
+      if(!rd.subRoomId)errors.push(`「${r.name}」請選擇代評老師負責的考場`);
     }
   });
-  if(!hasAtLeastOne){window._submittingJurySignup=false;showToast('請至少選擇一個考場的出席狀態','err');return;}
-  if(errors.length){window._submittingJurySignup=false;showToast(errors[0],'err');return;}
-  // ★ 與「上一次送出的版本」比對：有更動就通知後台（之前沒有送出過＝第一次送出，不算更動）
-  const _prevSnap=DB.jurySignup[tid]._lastSubmitted||((window._jsupBackup&&window._jsupBackup._submitted)?_jsupSnapshot(window._jsupBackup):null);
-  const _curSnap=_jsupSnapshot(DB.jurySignup[tid]);
-  const _changes=_prevSnap?_jsupDiff(_prevSnap,_curSnap):[];
-  DB.jurySignup[tid]._submitted=true;
-  DB.jurySignup[tid]._draft=false;
-  DB.jurySignup[tid]._submittedAt=new Date().toISOString();
-  DB.jurySignup[tid]._teacherName=ST.user?.name||'';
-  DB.jurySignup[tid]._lastSubmitted=_curSnap;
-  fbSet('jurySignup',tid,DB.jurySignup[tid]);
-  if(_changes.length)_jsupNotifyChange(tid,_changes);
+  return {hasOne,errors};
+}
+// 老師在「同一份尚未被後台確認的通知」上持續修改時，合併成一筆（顯示「最初版本 → 目前版本」的淨變動），不會每點一下就通知一次
+function _jsupSyncChangeNotice(tid,prevSnap,curSnap){
+  if(!DB.pendingApprovals)DB.pendingApprovals={};
+  const ex=Object.entries(DB.pendingApprovals).find(([id,r])=>r&&r.kind==='jsupChange'&&r.tid===tid&&r.status==='pending');
+  const base=(ex&&ex[1].baseSnap)?ex[1].baseSnap:prevSnap;
+  const diff=_jsupDiff(base,curSnap);
+  if(!diff.length){
+    if(ex){delete DB.pendingApprovals[ex[0]];try{fbDelete('pendingApprovals',ex[0]);}catch(e){}}
+    return 0;
+  }
+  const me=DB.users.find(u=>u.id===tid)||ST.user||{};
+  const now=new Date().toISOString();
+  const id=ex?ex[0]:('jc_'+tid+'_'+Date.now());
+  const rec={kind:'jsupChange',tid,teacherName:me.name||ST.user?.name||'',changes:diff,baseSnap:base,status:'pending',
+    submittedAt:ex?(ex[1].submittedAt||now):now,updatedAt:now,reviewedAt:'',reviewedByName:''};
+  DB.pendingApprovals[id]=rec;
+  try{fbSet('pendingApprovals',id,rec);}catch(e){console.warn('[jsupChange] 通知寫入失敗',e);}
+  return diff.length;
+}
+function _jsupCommit(tid){
+  const prevSnap=DB.jurySignup[tid]._lastSubmitted||((window._jsupBackup&&window._jsupBackup._submitted)?_jsupSnapshot(window._jsupBackup):null);
+  const curSnap=_jsupSnapshot(DB.jurySignup[tid]);
+  const changes=prevSnap?_jsupDiff(prevSnap,curSnap):[];
+  const unchanged=!!prevSnap&&!changes.length&&!!DB.jurySignup[tid]._submitted;
+  if(!unchanged){
+    DB.jurySignup[tid]._submitted=true;
+    DB.jurySignup[tid]._draft=false;
+    DB.jurySignup[tid]._submittedAt=new Date().toISOString();
+    DB.jurySignup[tid]._teacherName=ST.user?.name||'';
+    DB.jurySignup[tid]._lastSubmitted=curSnap;
+    fbSet('jurySignup',tid,DB.jurySignup[tid]);
+    if(prevSnap)_jsupSyncChangeNotice(tid,prevSnap,curSnap);
+  }
+  return {changes,unchanged};
+}
+function _jsupSetHint(html){
+  const formEl=document.getElementById('jsup-form-area');if(!formEl)return;
+  let el=document.getElementById('jsup-auto-hint');
+  if(!el){
+    el=document.createElement('div');el.id='jsup-auto-hint';
+    el.style.cssText='position:sticky;top:0;z-index:5;margin-bottom:12px;padding:10px 14px;border-radius:var(--r);font-size:13px;line-height:1.6;display:none';
+    const banner=document.getElementById('jsup-edit-banner');
+    if(banner&&banner.nextSibling)formEl.insertBefore(el,banner.nextSibling);else formEl.insertBefore(el,formEl.firstChild);
+  }
+  if(!html){el.style.display='none';return;}
+  el.style.display='block';el.innerHTML=html;
+}
+// ★ 選完就自動送出：選擇出席狀態（及必填欄位）後不需要再按「確認送出」
+function _jsupAutoSubmitSoon(ms){
+  if(window._jsupAutoTimer)clearTimeout(window._jsupAutoTimer);
+  window._jsupAutoTimer=setTimeout(()=>{window._jsupAutoTimer=null;_jsupAutoSubmit();},ms==null?600:ms);
+}
+async function _jsupAutoSubmit(){
+  const tid=ST.user?.id;if(!tid||ST.role!=='teacher')return;
+  if(window._jsupAutoBusy){window._jsupAutoAgain=true;return;}
+  window._jsupAutoBusy=true;
+  try{
+    const locked=await _jsupFreshLock();
+    if(locked){showToast('報名已由管理員鎖定，無法再修改','err');renderJurySignupPage();return;}
+    _jsupCollectAll(tid);
+    const v=_jsupValidate(tid);
+    if(!v.hasOne){_jsupSetHint('<span style="color:var(--muted)">請在下方選擇各考場的出席狀態，選好後<strong>會自動送出</strong>，不需要再按確認。</span>');return;}
+    if(v.errors.length){
+      _jsupSetHint(`<div style="background:#fff8e6;border:1px solid var(--gold);padding:8px 12px;border-radius:var(--r)">⏳ <strong>尚未送出</strong>：${escHtml(v.errors[0])}${v.errors.length>1?`（還有 ${v.errors.length-1} 項）`:''}<br><span style="font-size:12px;color:var(--muted)">填好後會自動送出。</span></div>`);
+      return;
+    }
+    const r=_jsupCommit(tid);
+    const t=new Date().toLocaleString('zh-TW',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
+    _jsupSetHint(`<div style="background:#f0faf2;border:1px solid var(--sage);padding:8px 12px;border-radius:var(--r);color:var(--sage)">✓ <strong>已自動送出</strong>（${t}）<span style="color:var(--muted);font-size:12px">　之後再改選項會自動更新；全部確認好後可按下方「完成」。</span></div>`);
+    const st=document.getElementById('jsup-submit-status');
+    if(st)st.innerHTML=`<span style="color:var(--sage)">✓ 已送出 ${t}</span>`;
+    if(!r.unchanged)showToast('已自動送出 ✓','ok');
+  }catch(e){console.warn('[jsupAutoSubmit]',e);}
+  finally{
+    window._jsupAutoBusy=false;
+    if(window._jsupAutoAgain){window._jsupAutoAgain=false;_jsupAutoSubmitSoon(300);}
+  }
+}
+// 手動「完成」：驗證後顯示報名摘要
+function _submitJurySignupCore(){
+  const tid=ST.user?.id;if(!tid)return;
+  _jsupCollectAll(tid);
+  const v=_jsupValidate(tid);
+  if(!v.hasOne){window._submittingJurySignup=false;showToast('請至少選擇一個考場的出席狀態','err');return;}
+  if(v.errors.length){window._submittingJurySignup=false;showToast(v.errors[0],'err');return;}
+  const r=_jsupCommit(tid);
   const statusEl=document.getElementById('jsup-submit-status');
   if(statusEl)statusEl.innerHTML=`<span style="color:var(--sage)">✓ 已送出 ${new Date().toLocaleString('zh-TW',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})}</span>`;
-  // ★ 顯示已送出確認摘要
-  window._jsupEditing=false;window._jsupBackup=null;_jsupEditBanner(false);
+  window._jsupEditing=false;window._jsupBackup=null;_jsupEditBanner(false);_jsupSetHint('');
   _renderJsupSubmittedSummary(tid);
-  showToast(_changes.length?'報名已更新並通知科辦 ✓':'報名已送出 ✓','ok');
+  showToast(r.changes.length?'報名已更新並通知科辦 ✓':'報名已送出 ✓','ok');
 }
-window.submitJurySignup=submitJurySignup;window._submitJurySignupCore=_submitJurySignupCore;
+window.submitJurySignup=submitJurySignup;window._submitJurySignupCore=_submitJurySignupCore;window._jsupAutoSubmitSoon=_jsupAutoSubmitSoon;window._jsupAutoSubmit=_jsupAutoSubmit;
 
 // ════════════════════════════════════════════════
 // JURY SIGNUP — ADMIN SIDE
@@ -15603,7 +15803,7 @@ Object.keys(_fnMap).forEach(function(name){ window[name] = _fnMap[name]; });
 
 // ★ 版本標記：畫面右下角顯示小字，方便確認瀏覽器載入的是不是最新的 app.js（若還是舊版會顯示不同或沒有）
 (function(){
-  const V='2026-12-16-c';window.APP_VERSION=V;
+  const V='2026-12-17-b';window.APP_VERSION=V;
   try{
     const el=document.createElement('div');
     el.id='app-version-tag';el.textContent='程式版本 '+V;
