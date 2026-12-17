@@ -1408,6 +1408,7 @@ function loadAllFromFirebase(done, lightMode){
     if(jscfg){
       if(jscfg.note!==undefined)DB.config.jurySignupNote=jscfg.note;
       if(jscfg.options)DB.config.jurySignupOptions=jscfg.options;
+      DB.config.jurySignupGroups=Array.isArray(jscfg.linkGroups)?jscfg.linkGroups:[];
       DB.config.jurySignupLocked=!!jscfg.locked;
       DB.config.jurySignupLockedAt=jscfg.lockedAt||'';
       DB.config.jurySignupLockedBy=jscfg.lockedBy||'';
@@ -14395,6 +14396,33 @@ function fmtRoomDt(r){
 // ════════════════════════════════════════════════
 // ★ 期末考評分報名「鎖定」：接近考試時由管理員鎖定，老師只能檢視自己勾選的考場，無法再修改
 // ════════════════════════════════════════════════
+// ════════════════════════════════════════════════
+// ★ 連動考場群組：需要「一起評分」的考場（例如同一天的鋼琴 A、B 考場）。
+//   老師勾選群組內任何一個考場，群組內所有考場會一起套用相同選擇；實際由哪一考場評分，之後由管理員分配（_assigned）。
+// ════════════════════════════════════════════════
+function _jsupGroups(){return (DB.config.jurySignupGroups||[]).filter(g=>g&&Array.isArray(g.roomIds)&&g.roomIds.filter(id=>DB.rooms.some(r=>r.id===id)).length>=2);}
+function _jsupGroupOf(roomId){return _jsupGroups().find(g=>g.roomIds.includes(roomId))||null;}
+function _jsupGroupRooms(g){return g.roomIds.map(id=>DB.rooms.find(r=>r.id===id)).filter(Boolean);}
+function _jsupCloneRoomData(d){return JSON.parse(JSON.stringify(d||{}));}
+// 載入畫面前：把同群組各考場的資料統一（以第一個有填的為準）
+function _jsupNormalizeLinks(tid){
+  const su=DB.jurySignup[tid];if(!su)return;
+  _jsupGroups().forEach(g=>{
+    const rooms=_jsupGroupRooms(g);
+    const src=rooms.find(r=>su[r.id]&&su[r.id].optId);if(!src)return;
+    rooms.forEach(r=>{if(r.id!==src.id)su[r.id]=_jsupCloneRoomData(su[src.id]);});
+  });
+}
+// 填寫中：以「畫面上有這一列的考場（代表）」為準，同步給同群組其他考場
+function _jsupApplyLinks(tid){
+  const su=DB.jurySignup[tid];if(!su)return;
+  _jsupGroups().forEach(g=>{
+    const rooms=_jsupGroupRooms(g);
+    const src=rooms.find(r=>document.getElementById('jsup-row-'+r.id))||rooms.find(r=>su[r.id]&&su[r.id].optId)||rooms[0];
+    if(!src)return;
+    rooms.forEach(r=>{if(r.id!==src.id)su[r.id]=_jsupCloneRoomData(su[src.id]);});
+  });
+}
 function _jsupLocked(){return ST.role==='teacher'&&!!DB.config.jurySignupLocked;}
 // 送出／修改前向資料庫再確認一次（老師的畫面可能是鎖定前就開著的舊資料）
 async function _jsupFreshLock(){
@@ -14408,6 +14436,14 @@ function _jsupLockNote(){
   const at=DB.config.jurySignupLockedAt?new Date(DB.config.jurySignupLockedAt).toLocaleString('zh-TW',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):'';
   return `<div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;padding:12px 16px;background:#fdecea;border:1px solid var(--rust);border-left:4px solid var(--rust);border-radius:var(--r);font-size:13px;line-height:1.7">
     <span style="font-size:20px">🔒</span><span><strong>期末考評分報名已鎖定</strong>${at?`（${at}）`:''}：目前僅供檢視，無法再修改。如需更動請直接聯絡音樂科辦。</span></div>`;
+}
+function _jsupAssignedHtml(tid){
+  const as=(DB.jurySignup[tid]||{})._assigned||{};
+  const rows=_jsupGroups().map(g=>{
+    const rid=as[g.id];const r=rid&&DB.rooms.find(x=>x.id===rid);if(!r)return '';
+    return `<div style="padding:6px 0;font-size:13px">📌 <strong>${escHtml(g.name||'連動考場')}</strong>：您被分配至 <strong style="color:var(--sage)">${escHtml(r.name)}</strong>　🗓 ${fmtRoomDt(r)}${r.location?'　📍 '+escHtml(r.location):''}</div>`;
+  }).join('');
+  return rows?`<div style="background:#f0faf2;border:2px solid var(--sage);border-radius:var(--r);padding:12px 18px;margin-bottom:14px"><div style="font-weight:700;font-size:13px;margin-bottom:4px">✅ 科辦已分配評分考場</div>${rows}</div>`:'';
 }
 function _jsupRenderLockedView(tid){
   const summaryEl=document.getElementById('jsup-submitted-summary'),formEl=document.getElementById('jsup-form-area');
@@ -14537,7 +14573,7 @@ function _renderJsupSubmittedSummary(tid){
       </div>`
     :'';
 
-  summaryEl.innerHTML=(_jsupLocked()?_jsupLockNote():'')+`
+  summaryEl.innerHTML=(_jsupLocked()?_jsupLockNote():'')+_jsupAssignedHtml(tid)+`
     <div style="background:#f0faf2;border:2px solid var(--sage);border-radius:var(--r);padding:18px 20px;margin-bottom:14px">
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:16px;flex-wrap:wrap">
         <span style="font-size:22px">✅</span>
@@ -14702,7 +14738,19 @@ function renderJurySignupPage(forceForm){
   const rowsBody=document.getElementById('jsup-rows-body');
   if(!rowsBody)return;
 
-  rowsBody.innerHTML=_jsupRoomsForTeacher().rooms.map(r=>{
+  _jsupNormalizeLinks(tid);
+  // ★ 連動群組合併成一列（代表考場＝老師看得到的第一個）
+  const _vis=_jsupRoomsForTeacher().rooms;
+  const _seen=new Set();const _units=[];
+  _vis.forEach(r0=>{
+    if(_seen.has(r0.id))return;
+    const g=_jsupGroupOf(r0.id);
+    if(!g){_seen.add(r0.id);_units.push({r:r0,members:[r0],g:null});return;}
+    const members=_jsupGroupRooms(g);members.forEach(m=>_seen.add(m.id));
+    const primary=members.find(m=>_vis.some(v=>v.id===m.id))||members[0];
+    _units.push({r:primary,members,g});
+  });
+  rowsBody.innerHTML=_units.map(({r,members,g})=>{
     const rd=existing[r.id]||{};
     const chosenOpt=rd.optId||'';
 
@@ -14768,12 +14816,19 @@ function renderJurySignupPage(forceForm){
     const badgeCls=!chosenOpt?'jsup-status-none':(chosenOptObj?.isAttend?'jsup-status-attend':chosenOptObj?.isSub?'jsup-status-sub':'jsup-status-other');
     const badgeLabel=!chosenOpt?'尚未選擇':(chosenOptObj?.label||chosenOpt);
 
-    return `<div class="jsup-row" id="jsup-row-${r.id}">
-      <div class="jsup-row-head">
+    const linkHead=g?`<div class="jsup-row-head" style="flex-wrap:wrap">
+        <span class="jsup-row-name">🔗 ${members.map(m=>escHtml(m.name)).join('、')}</span>
+        <span class="jsup-status-badge ${badgeCls}" id="jsup-badge-${r.id}" style="margin-left:auto">${badgeLabel}</span>
+      </div>
+      <div style="padding:2px 14px 8px;font-size:12px;line-height:1.8;color:var(--muted)">${members.map(m=>'🗓 '+escHtml(m.name)+'　'+fmtRoomDt(m)).join('<br>')}</div>
+      <div style="margin:0 14px 10px;padding:8px 12px;background:#e8f4fd;border-left:3px solid var(--steel);font-size:12px;line-height:1.7">🔗 <strong>這些考場需一起評分</strong>：您選擇一次，就會同時套用到以上所有考場；實際由哪一個考場評分，之後由科辦統一分配。</div>`
+      :`<div class="jsup-row-head">
         <span class="jsup-row-name">${r.name}</span>
         <span class="jsup-row-dt">🗓 ${fmtRoomDt(r)}</span>
         <span class="jsup-status-badge ${badgeCls}" id="jsup-badge-${r.id}" style="margin-left:auto">${badgeLabel}</span>
-      </div>
+      </div>`;
+    return `<div class="jsup-row" id="jsup-row-${r.id}">
+      ${linkHead}
       <div class="jsup-row-opts">${optBtns}</div>
       ${expandHtml}
     </div>`;
@@ -14799,6 +14854,7 @@ function jsupPickOpt(roomId,optId){
   const wasChosen=DB.jurySignup[tid][roomId].optId===optId;
   DB.jurySignup[tid][roomId].optId=wasChosen?'':optId;
 
+  _jsupApplyLinks(tid); // ★ 連動考場同步
   // 更新按鈕樣式
   opts.forEach(o=>{
     const btn=document.getElementById(`jsup-optbtn-${roomId}-${o.id}`);
@@ -14903,6 +14959,7 @@ function jsupDraftSave(){
     const tid=ST.user?.id;if(!tid)return;
     if(!DB.jurySignup[tid])DB.jurySignup[tid]={};
     DB.rooms.forEach(r=>{DB.jurySignup[tid][r.id]=jsupCollectRoom(r.id);});
+    _jsupApplyLinks(tid);
     DB.jurySignup[tid]._globalNote=document.getElementById('jsup-global-note')?.value||'';
   },300);
 }
@@ -14946,6 +15003,7 @@ function _submitJurySignupCore(){
   if(typeof _jsupDebounce!=='undefined'&&_jsupDebounce){clearTimeout(_jsupDebounce);_jsupDebounce=null;}
   if(!DB.jurySignup[tid])DB.jurySignup[tid]={};
   DB.rooms.forEach(r=>{DB.jurySignup[tid][r.id]=jsupCollectRoom(r.id);});
+  _jsupApplyLinks(tid);
   DB.jurySignup[tid]._globalNote=document.getElementById('jsup-global-note')?.value||'';
   const opts=DB.config.jurySignupOptions||[];
   const errors=[];
@@ -14989,6 +15047,125 @@ window.submitJurySignup=submitJurySignup;window._submitJurySignupCore=_submitJur
 // JURY SIGNUP — ADMIN SIDE
 // ════════════════════════════════════════════════
 
+// ════════════════════════════════════════════════
+// ★ 管理員：連動考場群組設定 ＋ 事後分配評分考場
+// ════════════════════════════════════════════════
+let _jsupGrpDirty=false;
+function _jsupGrpMark(d){_jsupGrpDirty=d;const b=document.getElementById('jsup-grp-save');if(b){b.textContent=d?'💾 儲存連動群組（未存檔）':'💾 儲存連動群組';b.style.background=d?'var(--rust)':'';}}
+function renderJsupGroups(){
+  const el=document.getElementById('jsup-groups-list');if(!el)return;
+  const groups=DB.config.jurySignupGroups||[];
+  const used=new Set();groups.forEach(g=>(g.roomIds||[]).forEach(id=>used.add(id)));
+  const free=DB.rooms.filter(r=>!used.has(r.id));
+  el.innerHTML=groups.length?groups.map((g,gi)=>{
+    const rooms=(g.roomIds||[]).map(id=>DB.rooms.find(r=>r.id===id)).filter(Boolean);
+    return `<div style="border:1px solid var(--border);border-radius:var(--r);padding:10px 12px;margin-bottom:8px;background:var(--white)">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+        <span style="font-size:14px">🔗</span>
+        <input type="text" value="${escHtml(g.name||'')}" placeholder="群組名稱（例：12/20 鋼琴組）" oninput="jsupGrpName(${gi},this.value)" style="flex:1;min-width:160px;padding:5px 9px;border:1px solid var(--border);border-radius:var(--r);font-size:13px;background:var(--paper)">
+        <button class="btn btn-d btn-xs" onclick="jsupGrpDel(${gi})">刪除群組</button>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+        ${rooms.map(r=>`<span style="display:inline-flex;align-items:center;gap:6px;padding:4px 10px;background:var(--cream);border:1px solid var(--border);border-radius:14px;font-size:12px">${escHtml(r.name)} <span style="color:var(--muted);font-size:10px">${escHtml(fmtRoomDt(r))}</span> <a href="javascript:void(0)" onclick="jsupGrpRemoveRoom(${gi},'${r.id}')" style="color:var(--rust);text-decoration:none">✕</a></span>`).join('')||'<span style="color:var(--muted);font-size:12px">尚未加入考場</span>'}
+        <select onchange="jsupGrpAddRoom(${gi},this.value);this.value=''" style="padding:4px 8px;border:1px solid var(--border);border-radius:var(--r);font-size:12px;background:var(--paper)">
+          <option value="">＋ 加入考場…</option>${free.map(r=>`<option value="${r.id}">${escHtml(r.name)}　${escHtml(fmtRoomDt(r))}</option>`).join('')}
+        </select>
+      </div>
+      ${rooms.length<2?'<div style="font-size:11px;color:var(--rust);margin-top:6px">⚠ 群組至少要 2 個考場才會生效</div>':''}
+    </div>`;
+  }).join(''):'<p style="font-size:12px;color:var(--muted);padding:6px 0">尚未設定連動群組。沒有設定時，每個考場都是獨立勾選。</p>';
+}
+function jsupGrpAdd(){(DB.config.jurySignupGroups=DB.config.jurySignupGroups||[]).push({id:'grp_'+Date.now(),name:'',roomIds:[]});_jsupGrpMark(true);renderJsupGroups();}
+function jsupGrpName(i,v){const g=(DB.config.jurySignupGroups||[])[i];if(g){g.name=v;_jsupGrpMark(true);}}
+function jsupGrpDel(i){if(!confirm('刪除這個連動群組？（已送出的報名資料不會被改動）'))return;DB.config.jurySignupGroups.splice(i,1);_jsupGrpMark(true);renderJsupGroups();}
+function jsupGrpAddRoom(i,rid){if(!rid)return;const g=DB.config.jurySignupGroups[i];if(!g)return;if(!g.roomIds.includes(rid))g.roomIds.push(rid);_jsupGrpMark(true);renderJsupGroups();}
+function jsupGrpRemoveRoom(i,rid){const g=DB.config.jurySignupGroups[i];if(!g)return;g.roomIds=g.roomIds.filter(x=>x!==rid);_jsupGrpMark(true);renderJsupGroups();}
+// 自動建議：同一天、且考試組別（樂器類別）相同的考場，合成一組
+function jsupGrpSuggest(){
+  const groups=DB.config.jurySignupGroups=DB.config.jurySignupGroups||[];
+  const used=new Set();groups.forEach(g=>(g.roomIds||[]).forEach(id=>used.add(id)));
+  const buckets={};
+  DB.rooms.filter(r=>!used.has(r.id)&&r.dateStart).forEach(r=>{
+    const d=new Date(r.dateStart);if(isNaN(d))return;
+    const day=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+    const sp=_roomExamSpec(r);
+    const key=day+'|'+[...sp.cats].sort().join(',')+'|'+[...sp.insts].sort().join(',');
+    (buckets[key]=buckets[key]||{day,rooms:[],sp}).rooms.push(r);
+  });
+  let n=0;
+  Object.values(buckets).filter(b=>b.rooms.length>=2).forEach(b=>{
+    const catNames=[...b.sp.cats].map(id=>(DB.instruments.categories||[]).find(c=>c.id===id)?.name||'').filter(Boolean).join('／');
+    const md=b.day.slice(5).replace('-','/');
+    groups.push({id:'grp_'+Date.now()+'_'+(n++),name:md+(catNames?' '+catNames+'組':' 考場'),roomIds:b.rooms.map(r=>r.id)});
+  });
+  if(!n){showToast('沒有找到可自動合併的考場（需同一天、且考試組別相同）','warn');return;}
+  _jsupGrpMark(true);renderJsupGroups();
+  showToast('已建議 '+n+' 個群組，請確認後按「儲存連動群組」','ok');
+}
+function saveJsupGroups(){
+  const groups=(DB.config.jurySignupGroups||[]).map(g=>({id:g.id,name:(g.name||'').trim(),roomIds:g.roomIds||[]})).filter(g=>g.roomIds.length);
+  DB.config.jurySignupGroups=groups;
+  fbSet('jurySignupConfig','main',{note:DB.config.jurySignupNote||'',options:DB.config.jurySignupOptions||[],linkGroups:groups});
+  _jsupGrpMark(false);renderJsupGroups();renderJsupAssign();
+  showToast('連動群組已儲存 ✓（老師重新整理後生效）','ok');
+}
+window.jsupGrpAdd=jsupGrpAdd;window.jsupGrpName=jsupGrpName;window.jsupGrpDel=jsupGrpDel;window.jsupGrpAddRoom=jsupGrpAddRoom;window.jsupGrpRemoveRoom=jsupGrpRemoveRoom;window.jsupGrpSuggest=jsupGrpSuggest;window.saveJsupGroups=saveJsupGroups;window.renderJsupGroups=renderJsupGroups;
+
+// 事後分配：同群組內「確認參加」的老師，由管理員指定實際評分的考場
+function renderJsupAssign(){
+  const el=document.getElementById('jsup-assign-body');if(!el)return;
+  const groups=_jsupGroups();
+  if(!groups.length){el.innerHTML='<p style="font-size:12px;color:var(--muted)">尚未設定連動群組；單一考場的老師報名「確認參加」即是該考場，不需另外分配。</p>';return;}
+  const opts=DB.config.jurySignupOptions||[];
+  el.innerHTML=groups.map(g=>{
+    const rooms=_jsupGroupRooms(g);
+    const teachersIn=teachers().filter(t=>{const su=DB.jurySignup[t.id]||{};return rooms.some(r=>{const o=opts.find(x=>x.id===(su[r.id]||{}).optId);return o&&o.isAttend;});});
+    const cnt={};rooms.forEach(r=>cnt[r.id]=0);
+    teachersIn.forEach(t=>{const a=((DB.jurySignup[t.id]||{})._assigned||{})[g.id];if(a&&cnt[a]!==undefined)cnt[a]++;});
+    const unassigned=teachersIn.filter(t=>!(((DB.jurySignup[t.id]||{})._assigned||{})[g.id])).length;
+    return `<div style="border:1px solid var(--border);border-radius:var(--r);margin-bottom:12px;overflow:hidden">
+      <div style="background:var(--ink);color:var(--gold);padding:9px 14px;font-size:13px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+        <strong>🔗 ${escHtml(g.name||'連動考場')}</strong>
+        <span style="font-size:11px;color:rgba(255,255,255,.65)">${rooms.map(r=>escHtml(r.name)+'：已分配 '+cnt[r.id]+' 人').join('　')}</span>
+        <span style="margin-left:auto;font-size:11px;color:${unassigned?'#ffb3a7':'#9fd8a8'}">${unassigned?'尚未分配 '+unassigned+' 人':'✓ 全部已分配'}</span>
+      </div>
+      <div class="tw"><table><thead><tr><th>老師</th><th>手機</th><th>實際評分考場</th></tr></thead><tbody>
+      ${teachersIn.length?teachersIn.map(t=>{
+        const su=DB.jurySignup[t.id]||{};const first=rooms.find(r=>su[r.id]&&su[r.id].phone);const cur=(su._assigned||{})[g.id]||'';
+        return `<tr><td><strong>${escHtml(t.name)}</strong></td><td>${escHtml(first?su[first.id].phone:'')||'—'}</td>
+          <td><select onchange="jsupAssign('${t.id}','${g.id}',this.value)" style="padding:5px 9px;border:1px solid ${cur?'var(--sage)':'var(--rust)'};border-radius:var(--r);font-size:13px;background:var(--paper)">
+            <option value="">— 尚未分配 —</option>${rooms.map(r=>`<option value="${r.id}" ${cur===r.id?'selected':''}>${escHtml(r.name)}　${escHtml(fmtRoomDt(r))}</option>`).join('')}</select></td></tr>`;
+      }).join(''):'<tr><td colspan="3" style="color:var(--muted);text-align:center;padding:14px">目前沒有老師在此群組選擇「確認參加」</td></tr>'}
+      </tbody></table></div>
+    </div>`;
+  }).join('');
+}
+function jsupAssign(tid,gid,rid){
+  if(!DB.jurySignup[tid])DB.jurySignup[tid]={};
+  const as=Object.assign({},DB.jurySignup[tid]._assigned||{});
+  if(rid)as[gid]=rid;else delete as[gid];
+  DB.jurySignup[tid]._assigned=as;
+  fbSet('jurySignup',tid,{_assigned:as}); // 只寫分配欄位，不覆蓋老師填的內容
+  renderJsupAssign();
+  showToast(rid?'已分配 ✓':'已取消分配','ok');
+}
+function exportJsupAssignCSV(){
+  const rows=[];const opts=DB.config.jurySignupOptions||[];
+  _jsupGroups().forEach(g=>{
+    const rooms=_jsupGroupRooms(g);
+    teachers().forEach(t=>{
+      const su=DB.jurySignup[t.id]||{};
+      if(!rooms.some(r=>{const o=opts.find(x=>x.id===(su[r.id]||{}).optId);return o&&o.isAttend;}))return;
+      const a=(su._assigned||{})[g.id];const ar=a&&DB.rooms.find(r=>r.id===a);
+      const ph=rooms.map(r=>su[r.id]&&su[r.id].phone).find(Boolean)||'';
+      rows.push({'群組':g.name||'連動考場','老師':t.name,'手機':ph,'分配考場':ar?ar.name:'（尚未分配）','日期時間':ar?fmtRoomDt(ar):''});
+    });
+  });
+  if(!rows.length){showToast('沒有可匯出的分配資料','warn');return;}
+  exportCSV(rows,'評分考場分配表');
+}
+window.renderJsupAssign=renderJsupAssign;window.jsupAssign=jsupAssign;window.exportJsupAssignCSV=exportJsupAssignCSV;
+
 function _jsupRenderLockCard(){
   const st=document.getElementById('jsup-lock-status'),btn=document.getElementById('jsup-lock-btn');
   const locked=!!DB.config.jurySignupLocked;
@@ -15012,6 +15189,8 @@ function toggleJsupLock(){
 window.toggleJsupLock=toggleJsupLock;window._jsupRenderLockCard=_jsupRenderLockCard;
 function renderJsupAdminPanel(){
   _jsupRenderLockCard();
+  renderJsupGroups();
+  renderJsupAssign();
   const inp=document.getElementById('jsup-note-inp');
   if(inp)inp.value=DB.config.jurySignupNote||'';
   renderJsupOptsList();
@@ -15417,7 +15596,7 @@ Object.keys(_fnMap).forEach(function(name){ window[name] = _fnMap[name]; });
 
 // ★ 版本標記：畫面右下角顯示小字，方便確認瀏覽器載入的是不是最新的 app.js（若還是舊版會顯示不同或沒有）
 (function(){
-  const V='2026-12-15-b';window.APP_VERSION=V;
+  const V='2026-12-16-a';window.APP_VERSION=V;
   try{
     const el=document.createElement('div');
     el.id='app-version-tag';el.textContent='程式版本 '+V;
