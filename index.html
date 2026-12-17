@@ -1389,6 +1389,20 @@
           </p>
           <button id="jsup-lock-btn" class="btn btn-d" onclick="toggleJsupLock()">🔒 鎖定報名</button>
         </div>
+        <!-- ★ 連動考場群組：需要一起評分的考場（例如同一天的鋼琴 A、B 考場），老師選其一就一起選 -->
+        <div class="card" style="margin-bottom:16px;border-left:4px solid var(--steel)">
+          <div class="card-t">🔗 連動考場群組</div>
+          <p style="font-family:DM Mono,monospace;font-size:10px;color:var(--muted);margin-bottom:10px;line-height:1.8">
+            把「需要一起評分」的考場放進同一群組（例如 12/20 鋼琴 A、B 考場）。老師報名時會看到<strong>合併成一列</strong>，選擇一次就同時套用到群組內所有考場；<br>
+            實際由哪一個考場評分，等報名截止後，在下方「事後分配評分考場」由您指定。一個考場只能屬於一個群組。
+          </p>
+          <div id="jsup-groups-list" style="margin-bottom:10px"></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <button class="btn btn-s btn-sm" onclick="jsupGrpAdd()">＋ 新增群組</button>
+            <button class="btn btn-b btn-sm" onclick="jsupGrpSuggest()" title="同一天、且考試組別（樂器類別）相同的考場，自動合成一組">✨ 自動建議（同一天＋同組別）</button>
+            <button id="jsup-grp-save" class="btn btn-p btn-sm" onclick="saveJsupGroups()">💾 儲存連動群組</button>
+          </div>
+        </div>
         <div class="g2" style="margin-bottom:16px">
           <div class="card">
             <div class="card-t">說明文字設定</div>
@@ -1409,6 +1423,18 @@
               <button class="btn btn-p btn-sm" onclick="saveJsupOptions()">💾 儲存選項</button>
             </div>
           </div>
+        </div>
+
+        <!-- ★ 事後分配：連動群組內「確認參加」的老師，由管理員指定實際評分的考場 -->
+        <div class="card" style="margin-bottom:16px;border-left:4px solid var(--sage)">
+          <div class="card-t" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+            <span>📌 事後分配評分考場</span>
+            <button class="btn btn-b btn-sm" onclick="exportJsupAssignCSV()">↓ 匯出分配表</button>
+          </div>
+          <p style="font-family:DM Mono,monospace;font-size:10px;color:var(--muted);margin-bottom:10px;line-height:1.8">
+            報名截止（建議先鎖定）後，在這裡指定每位老師實際評分的考場。選好會自動儲存，老師重新整理後會在「期末考評分報名」頁看到「科辦已分配評分考場」。
+          </p>
+          <div id="jsup-assign-body"></div>
         </div>
 
         <!-- 報名總覽 -->
@@ -1603,6 +1629,6 @@
     <button class="bs-exit" onclick="exitBigScreen()">離開大螢幕</button>
   </div>
 </div>
-<script src="js/app.js?v=2026-12-15-b"></script>
+<script src="js/app.js?v=2026-12-16-a"></script>
 </body>
 </html>
