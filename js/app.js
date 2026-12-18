@@ -15092,7 +15092,7 @@ function jsupDraftSave(){
     DB.rooms.forEach(r=>{DB.jurySignup[tid][r.id]=jsupCollectRoom(r.id);});
     _jsupApplyLinks(tid);
     DB.jurySignup[tid]._globalNote=document.getElementById('jsup-global-note')?.value||'';
-    _jsupAutoSubmitSoon(900); // ★ 輸入停下來後自動送出
+    _jsupAutoSubmitSoon(2200); // ★ 輸入停下來 2 秒後才自動送出（慢慢打字不會被送出半成品）
   },300);
 }
 window.jsupDraftSave=jsupDraftSave;
@@ -15137,6 +15137,14 @@ function _jsupCollectAll(tid){
   _jsupApplyLinks(tid);
   DB.jurySignup[tid]._globalNote=document.getElementById('jsup-global-note')?.value||'';
 }
+// 手機號碼：只留數字後需為 09 開頭共 10 碼（避免老師「打到一半」就被當成填完而自動送出）
+function _jsupPhoneDigits(v){return String(v||'').replace(/\D/g,'');}
+function _jsupPhoneOk(v){return /^09\d{8}$/.test(_jsupPhoneDigits(v));}
+function _jsupPhoneErr(label,v){
+  const d=_jsupPhoneDigits(v);
+  if(!d)return `${label}請填寫手機號碼`;
+  return `${label}手機號碼尚未填完整（目前 ${d.length} 碼，需 10 碼，例：0912345678）`;
+}
 function _jsupValidate(tid){
   const opts=DB.config.jurySignupOptions||[];
   const errors=[];let hasOne=false;
@@ -15145,10 +15153,11 @@ function _jsupValidate(tid){
     if(!rd.optId)return;
     hasOne=true;
     const opt=opts.find(o=>o.id===rd.optId);
-    if(opt?.isAttend&&!rd.phone)errors.push(`「${r.name}」請填寫您的手機號碼`);
+    if(opt?.isAttend&&!_jsupPhoneOk(rd.phone))errors.push(_jsupPhoneErr(`「${r.name}」`,rd.phone));
     if(opt?.isSub){
       if(!rd.subName)errors.push(`「${r.name}」請填寫代評老師姓名`);
-      if(!rd.subPhone)errors.push(`「${r.name}」請填寫代評老師手機號`);
+      else if(String(rd.subName).trim().length<2)errors.push(`「${r.name}」代評老師姓名尚未填完整`);
+      if(!_jsupPhoneOk(rd.subPhone))errors.push(_jsupPhoneErr(`「${r.name}」代評老師`,rd.subPhone));
       if(!rd.subRoomId)errors.push(`「${r.name}」請選擇代評老師負責的考場`);
     }
   });
@@ -15174,6 +15183,10 @@ function _jsupSyncChangeNotice(tid,prevSnap,curSnap){
   return diff.length;
 }
 function _jsupCommit(tid){
+  // 手機號碼存成純數字（0912-345-678 → 0912345678）
+  DB.rooms.forEach(r=>{const d=DB.jurySignup[tid][r.id];if(!d)return;
+    if(d.phone&&_jsupPhoneOk(d.phone))d.phone=_jsupPhoneDigits(d.phone);
+    if(d.subPhone&&_jsupPhoneOk(d.subPhone))d.subPhone=_jsupPhoneDigits(d.subPhone);});
   const prevSnap=DB.jurySignup[tid]._lastSubmitted||((window._jsupBackup&&window._jsupBackup._submitted)?_jsupSnapshot(window._jsupBackup):null);
   const curSnap=_jsupSnapshot(DB.jurySignup[tid]);
   const changes=prevSnap?_jsupDiff(prevSnap,curSnap):[];
@@ -15803,7 +15816,7 @@ Object.keys(_fnMap).forEach(function(name){ window[name] = _fnMap[name]; });
 
 // ★ 版本標記：畫面右下角顯示小字，方便確認瀏覽器載入的是不是最新的 app.js（若還是舊版會顯示不同或沒有）
 (function(){
-  const V='2026-12-17-b';window.APP_VERSION=V;
+  const V='2026-12-17-c';window.APP_VERSION=V;
   try{
     const el=document.createElement('div');
     el.id='app-version-tag';el.textContent='程式版本 '+V;
