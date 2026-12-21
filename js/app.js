@@ -15329,18 +15329,42 @@ function saveJsupGroups(){
 }
 window.jsupGrpAdd=jsupGrpAdd;window.jsupGrpName=jsupGrpName;window.jsupGrpDel=jsupGrpDel;window.jsupGrpAddRoom=jsupGrpAddRoom;window.jsupGrpRemoveRoom=jsupGrpRemoveRoom;window.jsupGrpSuggest=jsupGrpSuggest;window.saveJsupGroups=saveJsupGroups;window.renderJsupGroups=renderJsupGroups;
 
-// 事後分配：同群組內「確認參加」的老師，由管理員指定實際評分的考場
+// ★ 後台檢視用：連動群組設定「之前」就送出的報名（例如老師當時只填了 A 考場），
+//   群組內其他考場是空的 → 視同與已填的考場相同（老師之後打開頁面並送出時才會真正寫入資料庫）
+function _jsupEffSignup(tid){
+  const raw=DB.jurySignup[tid]||{};
+  const su=Object.assign({},raw);
+  _jsupGroups().forEach(g=>{
+    const rooms=_jsupGroupRooms(g);
+    const src=rooms.find(r=>raw[r.id]&&raw[r.id].optId);if(!src)return;
+    rooms.forEach(r=>{if(!(raw[r.id]&&raw[r.id].optId))su[r.id]=_jsupCloneRoomData(raw[src.id]);});
+  });
+  return su;
+}
+// 某群組內需要分配的老師：「確認參加」本人，以及「代評」的原老師（顯示：原老師（代評：○○○），分配記在原老師名下）
+function _jsupGroupEntries(g){
+  const opts=DB.config.jurySignupOptions||[];const rooms=_jsupGroupRooms(g);const out=[];
+  teachers().forEach(t=>{
+    const su=_jsupEffSignup(t.id);
+    for(const r of rooms){
+      const rd=su[r.id];const o=rd&&opts.find(x=>x.id===rd.optId);
+      if(o&&o.isAttend){out.push({t,kind:'attend',label:t.name,phone:rd.phone||'',cur:(su._assigned||{})[g.id]||''});return;}
+      if(o&&o.isSub){out.push({t,kind:'sub',label:t.name+'（代評：'+(rd.subName||'未填')+'）',phone:rd.subPhone||'',cur:(su._assigned||{})[g.id]||''});return;}
+    }
+  });
+  return out;
+}
+// 事後分配：同群組內「確認參加」與「代評」的老師，由管理員指定實際評分的考場
 function renderJsupAssign(){
   const el=document.getElementById('jsup-assign-body');if(!el)return;
   const groups=_jsupGroups();
   if(!groups.length){el.innerHTML='<p style="font-size:12px;color:var(--muted)">尚未設定連動群組；單一考場的老師報名「確認參加」即是該考場，不需另外分配。</p>';return;}
-  const opts=DB.config.jurySignupOptions||[];
   el.innerHTML=groups.map(g=>{
     const rooms=_jsupGroupRooms(g);
-    const teachersIn=teachers().filter(t=>{const su=DB.jurySignup[t.id]||{};return rooms.some(r=>{const o=opts.find(x=>x.id===(su[r.id]||{}).optId);return o&&o.isAttend;});});
+    const entries=_jsupGroupEntries(g);
     const cnt={};rooms.forEach(r=>cnt[r.id]=0);
-    teachersIn.forEach(t=>{const a=((DB.jurySignup[t.id]||{})._assigned||{})[g.id];if(a==='__all__')rooms.forEach(r=>cnt[r.id]++);else if(a&&cnt[a]!==undefined)cnt[a]++;});
-    const unassigned=teachersIn.filter(t=>!(((DB.jurySignup[t.id]||{})._assigned||{})[g.id])).length;
+    entries.forEach(e=>{if(e.cur==='__all__')rooms.forEach(r=>cnt[r.id]++);else if(e.cur&&cnt[e.cur]!==undefined)cnt[e.cur]++;});
+    const unassigned=entries.filter(e=>!e.cur).length;
     return `<div style="border:1px solid var(--border);border-radius:var(--r);margin-bottom:12px;overflow:hidden">
       <div style="background:var(--ink);color:var(--gold);padding:9px 14px;font-size:13px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
         <strong>🔗 ${escHtml(g.name||'連動考場')}</strong>
@@ -15348,12 +15372,12 @@ function renderJsupAssign(){
         <span style="margin-left:auto;font-size:11px;color:${unassigned?'#ffb3a7':'#9fd8a8'}">${unassigned?'尚未分配 '+unassigned+' 人':'✓ 全部已分配'}</span>
       </div>
       <div class="tw"><table><thead><tr><th>老師</th><th>手機</th><th>實際評分考場</th></tr></thead><tbody>
-      ${teachersIn.length?teachersIn.map(t=>{
-        const su=DB.jurySignup[t.id]||{};const first=rooms.find(r=>su[r.id]&&su[r.id].phone);const cur=(su._assigned||{})[g.id]||'';
-        return `<tr><td><strong>${escHtml(t.name)}</strong></td><td>${escHtml(first?su[first.id].phone:'')||'—'}</td>
-          <td><select onchange="jsupAssign('${t.id}','${g.id}',this.value)" style="padding:5px 9px;border:1px solid ${cur?'var(--sage)':'var(--rust)'};border-radius:var(--r);font-size:13px;background:var(--paper)">
+      ${entries.length?entries.map(e=>{
+        const cur=e.cur;
+        return `<tr><td><strong>${escHtml(e.label)}</strong></td><td>${escHtml(e.phone)||'—'}${e.kind==='sub'?'<div style="font-size:10px;color:var(--muted)">（代評老師手機）</div>':''}</td>
+          <td><select onchange="jsupAssign('${e.t.id}','${g.id}',this.value)" style="padding:5px 9px;border:1px solid ${cur?'var(--sage)':'var(--rust)'};border-radius:var(--r);font-size:13px;background:var(--paper)">
             <option value="">— 尚未分配 —</option><option value="__all__" ${cur==='__all__'?'selected':''}>✦ 全部考場皆評（${rooms.map(r=>escHtml(r.name)).join('、')}）</option>${rooms.map(r=>`<option value="${r.id}" ${cur===r.id?'selected':''}>${escHtml(r.name)}　${escHtml(fmtRoomDt(r))}</option>`).join('')}</select></td></tr>`;
-      }).join(''):'<tr><td colspan="3" style="color:var(--muted);text-align:center;padding:14px">目前沒有老師在此群組選擇「確認參加」</td></tr>'}
+      }).join(''):'<tr><td colspan="3" style="color:var(--muted);text-align:center;padding:14px">目前沒有老師在此群組選擇「確認參加」或「代評」</td></tr>'}
       </tbody></table></div>
     </div>`;
   }).join('');
@@ -15368,15 +15392,12 @@ function jsupAssign(tid,gid,rid){
   showToast(rid?'已分配 ✓':'已取消分配','ok');
 }
 function exportJsupAssignCSV(){
-  const rows=[];const opts=DB.config.jurySignupOptions||[];
+  const rows=[];
   _jsupGroups().forEach(g=>{
     const rooms=_jsupGroupRooms(g);
-    teachers().forEach(t=>{
-      const su=DB.jurySignup[t.id]||{};
-      if(!rooms.some(r=>{const o=opts.find(x=>x.id===(su[r.id]||{}).optId);return o&&o.isAttend;}))return;
-      const a=(su._assigned||{})[g.id];const ar=a&&a!=='__all__'&&DB.rooms.find(r=>r.id===a);
-      const ph=rooms.map(r=>su[r.id]&&su[r.id].phone).find(Boolean)||'';
-      rows.push({'群組':g.name||'連動考場','老師':t.name,'手機':ph,
+    _jsupGroupEntries(g).forEach(e=>{
+      const a=e.cur;const ar=a&&a!=='__all__'&&DB.rooms.find(r=>r.id===a);
+      rows.push({'群組':g.name||'連動考場','老師':e.label,'手機':e.phone,
         '分配考場':a==='__all__'?'全部考場皆評（'+rooms.map(r=>r.name).join('、')+'）':(ar?ar.name:'（尚未分配）'),
         '日期時間':a==='__all__'?rooms.map(r=>fmtRoomDt(r)).join('；'):(ar?fmtRoomDt(ar):'')});
     });
@@ -15507,7 +15528,7 @@ function renderJsupAdminTable(){
     const roomStats={};
     DB.rooms.forEach(r=>roomStats[r.id]={name:r.name,dt:fmtRoomDt(r),attend:[],sub:[],other:[],none:[]});
     teaList.forEach(t=>{
-      const su=DB.jurySignup[t.id]||{};
+      const su=_jsupEffSignup(t.id);
       DB.rooms.forEach(r=>{
         if(!_jsupShouldFill(t,r.id))return; // ★ 不是該考場該填的教師，不列入
         const rd=su[r.id]||{};
@@ -15571,7 +15592,7 @@ function renderJsupAdminTable(){
   // ★ 每位教師一列
   const rows=[];
   teaList.forEach(t=>{
-    const su=DB.jurySignup[t.id]||{};
+    const su=_jsupEffSignup(t.id);
     const stuCount=(DB.teacherStudents[t.id]||[]).length;
     const submitted=su._submitted;
     // ★ 篩選到某考場時，只列出該填此考場的教師
@@ -15651,7 +15672,7 @@ function exportJsupCSV(){
   const opts=DB.config.jurySignupOptions||[];
   const rows=[];
   teachers().forEach(t=>{
-    const su=DB.jurySignup[t.id]||{};
+    const su=_jsupEffSignup(t.id);
     const stuCount=(DB.teacherStudents[t.id]||[]).length;
     DB.rooms.forEach(r=>{
       if(!_jsupShouldFill(t,r.id))return; // ★ 只匯出該填的考場
@@ -15680,7 +15701,7 @@ function exportJsupCSVWide(){
   const opts=DB.config.jurySignupOptions||[];
   const rows=[];
   teachers().forEach(t=>{
-    const su=DB.jurySignup[t.id]||{};
+    const su=_jsupEffSignup(t.id);
     const stuCount=(DB.teacherStudents[t.id]||[]).length;
     const row={
       '教師姓名':t.name,
@@ -15816,7 +15837,7 @@ Object.keys(_fnMap).forEach(function(name){ window[name] = _fnMap[name]; });
 
 // ★ 版本標記：畫面右下角顯示小字，方便確認瀏覽器載入的是不是最新的 app.js（若還是舊版會顯示不同或沒有）
 (function(){
-  const V='2026-12-17-c';window.APP_VERSION=V;
+  const V='2026-12-21-a';window.APP_VERSION=V;
   try{
     const el=document.createElement('div');
     el.id='app-version-tag';el.textContent='程式版本 '+V;
