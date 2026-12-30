@@ -4976,13 +4976,15 @@ window.renderInvigPage=renderInvigPage;
 
 function renderInvigRoomTabs(){
   const el=document.getElementById('invig-room-tabs');if(!el)return;
-  el.innerHTML=DB.rooms.map(r=>
+  const rooms=ST.role==='invigilator'?DB.rooms.filter(r=>r.id===ST.invigRoom?.id):DB.rooms;
+  el.innerHTML=rooms.map(r=>
     `<button class="invig-room-btn${(ST.invigRoom?.id===r.id||(!ST.invigRoom&&r===DB.rooms[0]))?' on':''}" onclick="invigSelectRoom('${r.id}',this)">${r.name}</button>`
   ).join('');
 }
 window.renderInvigRoomTabs=renderInvigRoomTabs;
 
 function invigSelectRoom(roomId,btn){
+  if(ST.role==='invigilator'&&roomId!==ST.invigRoom?.id)return; // 監考員鎖定在登入的考場
   ST.invigRoom=DB.rooms.find(r=>r.id===roomId)||ST.invigRoom;
   document.querySelectorAll('.invig-room-btn').forEach(b=>b.classList.remove('on'));
   if(btn)btn.classList.add('on');
@@ -5048,9 +5050,9 @@ function renderInvigTable(){
   tbody.innerHTML=entries.map((e,i)=>{
     const entryKey=e.studentId+'_'+e.type;
     const isLive=liveKey===entryKey;
-    const isBlack=isLive&&liveStatus==='black';
-    const isAbsent=isLive&&liveStatus==='absent';
-    const isTemp=isLive&&liveStatus==='temp';
+    const isBlack=_invigMarks(roomId)[entryKey]==='black';
+    const isAbsent=_invigMarks(roomId)[entryKey]==='absent';
+    const isTemp=_invigMarks(roomId)[entryKey]==='temp';
     const pool=_scalePoolFor(roomId,e);
     const drawnVal=drawn[entryKey]||'';
     const hasDrawn=!!drawnVal;
@@ -5128,11 +5130,32 @@ function _renderInvigBigScreenBar(roomId){
 
 // ★ 設定當前上場者狀態（black/absent/temp 三選一，再按一次取消）
 function invigSetStatus(roomId,entryKey,rowIdx,status){
-  if(!DB.liveExam[roomId])DB.liveExam[roomId]={};
+  // 只記錄該考生的狀態，不切換大螢幕；再按一次同一顆＝取消
+  const marks=_invigMarks(roomId);
+  if(marks[entryKey]===status)delete marks[entryKey];
+  else marks[entryKey]=status;
+  _saveInvigMarks(roomId);
   const cur=DB.liveExam[roomId];
-  if(cur.playing!==entryKey){cur.playing=entryKey;}
-  cur.status=(cur.status===status&&cur.playing===entryKey)?'':status;
-  _afterLiveChange(roomId);
+  if(cur&&cur.playing===entryKey){ // 正在螢幕上的考生才同步更新大螢幕
+    cur.status=marks[entryKey]||'';
+    _afterLiveChange(roomId);
+  }else renderInvigTable();
+}
+// 監考標記：存在本機，重新整理不會消失（只保留當天）
+const _invigMarkCache={};
+function _invigMarks(roomId){
+  if(!_invigMarkCache[roomId]){
+    let m={};
+    try{
+      const d=JSON.parse(localStorage.getItem('_invigMarks_'+roomId)||'null');
+      if(d&&d.day===new Date().toDateString())m=d.marks||{};
+    }catch(e){}
+    _invigMarkCache[roomId]=m;
+  }
+  return _invigMarkCache[roomId];
+}
+function _saveInvigMarks(roomId){
+  try{localStorage.setItem('_invigMarks_'+roomId,JSON.stringify({day:new Date().toDateString(),marks:_invigMarkCache[roomId]}));}catch(e){}
 }
 window.invigSetStatus=invigSetStatus;
 
@@ -5214,7 +5237,7 @@ function toggleLivePlay(roomId,entryKey,rowIdx){
   if(cur===entryKey){
     DB.liveExam[roomId]={playing:'',scaleKey:'',status:''};
   }else{
-    DB.liveExam[roomId]={playing:entryKey,scaleKey:'',status:''};
+    DB.liveExam[roomId]={playing:entryKey,scaleKey:'',status:_invigMarks(roomId)[entryKey]||''}; // 上場時帶出預先標記
   }
   _afterLiveChange(roomId);
 }
